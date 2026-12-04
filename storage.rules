@@ -1,0 +1,38 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isVerifiedAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'edsonfrei7as7@gmail.com';
+    }
+
+    function isValidImage() {
+      return request.resource != null
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp|avif)');
+    }
+
+    // Imagens públicas de empresas e promoções (escrita apenas admin)
+    match /listings/{allPaths=**} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() && isValidImage();
+    }
+
+    match /promotions/{allPaths=**} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() && isValidImage();
+    }
+
+    // Fotos enviadas no formulário público "Divulgue sua empresa"
+    // Somente criação de imagem até 5MB; exclusão e gerenciamento apenas pelo administrador
+    match /submissions/{submissionId}/{fileName} {
+      allow read: if true;
+      allow create: if isValidImage()
+        && submissionId.size() <= 80
+        && fileName.size() <= 120;
+      allow update, delete: if isVerifiedAdmin();
+    }
+  }
+}

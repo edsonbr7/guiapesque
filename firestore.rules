@@ -1,0 +1,365 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Health check document used by startup connection validator
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Core Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwnerEmail() {
+      return isVerifiedUser() && request.auth.token.email == 'edsonfrei7as7@gmail.com';
+    }
+
+    function isAdmin() {
+      return isOwnerEmail() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidStringList(listVal, maxItems, maxItemLen) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= maxItemLen));
+    }
+
+    // Entity Validation Blueprints
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'name', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'name', 'role', 'createdAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.role in ['owner', 'admin']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCity(data) {
+      return data.keys().hasAll(['name', 'state', 'slug', 'status', 'isPrimary', 'order', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'state', 'slug', 'status', 'isPrimary', 'order', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.state is string && data.state.size() == 2 && data.state.matches('^[A-Z]{2}$')
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 80 && data.slug.matches('^[a-z0-9-]+$')
+        && data.status in ['active', 'coming_soon', 'inactive']
+        && data.isPrimary is bool
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'slug', 'icon', 'description', 'order', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'slug', 'icon', 'description', 'order', 'isActive', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 80 && data.slug.matches('^[a-z0-9-]+$')
+        && data.icon is string && data.icon.size() >= 2 && data.icon.size() <= 50
+        && data.description is string && data.description.size() <= 240
+        && data.order is number && data.order >= 0 && data.order <= 1000
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlan(data) {
+      return data.keys().hasAll(['code', 'name', 'priceMonthly', 'tagline', 'benefits', 'highlighted', 'isActive', 'order', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'priceMonthly', 'tagline', 'benefits', 'highlighted', 'isActive', 'order', 'updatedAt'])
+        && data.code in ['free', 'essential', 'premium']
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 60
+        && data.priceMonthly is number && data.priceMonthly >= 0 && data.priceMonthly <= 10000
+        && data.tagline is string && data.tagline.size() <= 140
+        && isValidStringList(data.benefits, 15, 160)
+        && data.highlighted is bool
+        && data.isActive is bool
+        && data.order is number && data.order >= 0 && data.order <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidListing(data) {
+      return data.keys().hasAll([
+          'name', 'listingType', 'categoryId', 'categoryName', 'cityId', 'cityName',
+          'planCode', 'isFeatured', 'isActive', 'isDemo', 'description', 'services',
+          'address', 'neighborhood', 'phone', 'whatsapp', 'instagram', 'openingHours',
+          'mapsQuery', 'logoUrl', 'galleryUrls', 'ownerName', 'subscriptionStatus',
+          'subscriptionExpiresAt', 'viewsCount', 'whatsappClicks', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'listingType', 'categoryId', 'categoryName', 'cityId', 'cityName',
+          'planCode', 'isFeatured', 'isActive', 'isDemo', 'description', 'services',
+          'address', 'neighborhood', 'phone', 'whatsapp', 'instagram', 'openingHours',
+          'mapsQuery', 'logoUrl', 'galleryUrls', 'ownerName', 'subscriptionStatus',
+          'subscriptionExpiresAt', 'viewsCount', 'whatsappClicks', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.listingType in ['business', 'professional']
+        && isValidId(data.categoryId)
+        && data.categoryName is string && data.categoryName.size() >= 2 && data.categoryName.size() <= 100
+        && isValidId(data.cityId)
+        && data.cityName is string && data.cityName.size() >= 2 && data.cityName.size() <= 100
+        && data.planCode in ['free', 'essential', 'premium']
+        && data.isFeatured is bool
+        && data.isActive is bool
+        && data.isDemo is bool
+        && data.description is string && data.description.size() <= 2000
+        && isValidStringList(data.services, 15, 80)
+        && data.address is string && data.address.size() <= 250
+        && data.neighborhood is string && data.neighborhood.size() <= 100
+        && data.phone is string && data.phone.size() <= 30
+        && data.whatsapp is string && data.whatsapp.size() <= 30
+        && data.instagram is string && data.instagram.size() <= 100
+        && data.openingHours is string && data.openingHours.size() <= 300
+        && data.mapsQuery is string && data.mapsQuery.size() <= 300
+        && data.logoUrl is string && data.logoUrl.size() <= 120000
+        && isValidStringList(data.galleryUrls, 8, 120000)
+        && data.ownerName is string && data.ownerName.size() <= 120
+        && data.subscriptionStatus in ['free', 'active', 'pending', 'overdue', 'suspended']
+        && data.subscriptionExpiresAt is string && data.subscriptionExpiresAt.size() <= 40
+        && data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 100000000
+        && data.whatsappClicks is number && data.whatsappClicks >= 0 && data.whatsappClicks <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPromotion(data) {
+      return data.keys().hasAll([
+          'title', 'description', 'imageUrl', 'listingId', 'listingName',
+          'whatsapp', 'cityName', 'validUntil', 'discountLabel', 'isActive',
+          'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'description', 'imageUrl', 'listingId', 'listingName',
+          'whatsapp', 'cityName', 'validUntil', 'discountLabel', 'isActive',
+          'isDemo', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
+        && data.description is string && data.description.size() <= 1000
+        && data.imageUrl is string && data.imageUrl.size() <= 120000
+        && data.listingId is string && data.listingId.size() <= 128 && data.listingId.matches('^[a-zA-Z0-9_\\-]*$')
+        && data.listingName is string && data.listingName.size() >= 2 && data.listingName.size() <= 120
+        && data.whatsapp is string && data.whatsapp.size() <= 30
+        && data.cityName is string && data.cityName.size() <= 100
+        && data.validUntil is string && data.validUntil.size() <= 40
+        && data.discountLabel is string && data.discountLabel.size() <= 40
+        && data.isActive is bool
+        && data.isDemo is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmissionRequest(data) {
+      return data.keys().hasAll([
+          'businessName', 'listingType', 'ownerName', 'categoryId', 'categoryName',
+          'whatsapp', 'phone', 'address', 'cityId', 'cityName', 'description',
+          'instagram', 'openingHours', 'desiredPlan', 'photoUrls', 'status',
+          'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'businessName', 'listingType', 'ownerName', 'categoryId', 'categoryName',
+          'whatsapp', 'phone', 'address', 'cityId', 'cityName', 'description',
+          'instagram', 'openingHours', 'desiredPlan', 'photoUrls', 'status',
+          'adminNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.businessName is string && data.businessName.size() >= 2 && data.businessName.size() <= 120
+        && data.listingType in ['business', 'professional']
+        && isValidId(data.categoryId)
+        && data.categoryName is string && data.categoryName.size() >= 2 && data.categoryName.size() <= 100
+        && data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 120
+        && data.whatsapp is string && data.whatsapp.size() >= 8 && data.whatsapp.size() <= 30
+        && data.phone is string && data.phone.size() <= 30
+        && data.address is string && data.address.size() <= 250
+        && isValidId(data.cityId)
+        && data.cityName is string && data.cityName.size() >= 2 && data.cityName.size() <= 100
+        && data.description is string && data.description.size() <= 2000
+        && data.instagram is string && data.instagram.size() <= 100
+        && data.openingHours is string && data.openingHours.size() <= 300
+        && data.desiredPlan in ['free', 'essential', 'premium']
+        && isValidStringList(data.photoUrls, 6, 120000)
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.adminNotes is string && data.adminNotes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRecord(data) {
+      return data.keys().hasAll([
+          'listingId', 'listingName', 'planCode', 'amount', 'paymentMethod',
+          'referenceMonth', 'paidAt', 'validUntil', 'notes', 'recordedBy', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'listingId', 'listingName', 'planCode', 'amount', 'paymentMethod',
+          'referenceMonth', 'paidAt', 'validUntil', 'notes', 'recordedBy', 'createdAt'
+        ])
+        && isValidId(data.listingId)
+        && data.listingName is string && data.listingName.size() >= 2 && data.listingName.size() <= 120
+        && data.planCode in ['essential', 'premium']
+        && data.amount is number && data.amount >= 0 && data.amount <= 50000
+        && data.paymentMethod is string && data.paymentMethod.size() >= 2 && data.paymentMethod.size() <= 50
+        && data.referenceMonth is string && data.referenceMonth.size() >= 3 && data.referenceMonth.size() <= 30
+        && data.paidAt is string && data.paidAt.size() >= 8 && data.paidAt.size() <= 40
+        && data.validUntil is string && data.validUntil.size() >= 8 && data.validUntil.size() <= 40
+        && data.notes is string && data.notes.size() <= 500
+        && data.recordedBy is string && data.recordedBy.size() >= 3 && data.recordedBy.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    // /admins/{adminId} - strictly admin-only, zero public signup
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(adminId)
+        && isAdmin()
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // /cities/{cityId}
+    match /cities/{cityId} {
+      allow get: if isValidId(cityId) && (existing().status in ['active', 'coming_soon'] || isAdmin());
+      allow list: if resource.data.status in ['active', 'coming_soon'] || isAdmin();
+      allow create: if isValidId(cityId)
+        && isAdmin()
+        && isValidCity(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(cityId)
+        && isAdmin()
+        && isValidCity(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(cityId) && isAdmin();
+    }
+
+    // /categories/{categoryId}
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isValidId(categoryId)
+        && isAdmin()
+        && isValidCategory(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(categoryId)
+        && isAdmin()
+        && isValidCategory(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    // /plans/{planId}
+    match /plans/{planId} {
+      allow get: if isValidId(planId) && (existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isValidId(planId)
+        && isAdmin()
+        && isValidPlan(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(planId)
+        && isAdmin()
+        && isValidPlan(incoming())
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // /listings/{listingId}
+    match /listings/{listingId} {
+      allow get: if isValidId(listingId) && (existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isValidId(listingId)
+        && isAdmin()
+        && isValidListing(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(listingId) && isValidListing(incoming()) && (
+        (isAdmin()
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time) ||
+        (existing().isActive == true
+          && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
+          && incoming().viewsCount == existing().viewsCount + 1) ||
+        (existing().isActive == true
+          && incoming().diff(existing()).affectedKeys().hasOnly(['whatsappClicks'])
+          && incoming().whatsappClicks == existing().whatsappClicks + 1)
+      );
+      allow delete: if isValidId(listingId) && isAdmin();
+    }
+
+    // /promotions/{promotionId}
+    match /promotions/{promotionId} {
+      allow get: if isValidId(promotionId) && (existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isValidId(promotionId)
+        && isAdmin()
+        && isValidPromotion(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(promotionId)
+        && isAdmin()
+        && isValidPromotion(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(promotionId) && isAdmin();
+    }
+
+    // /submissionRequests/{requestId} - public submission allowed ONLY as pending; admin-only read/approve/reject
+    match /submissionRequests/{requestId} {
+      allow get: if isValidId(requestId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(requestId)
+        && isValidSubmissionRequest(incoming())
+        && incoming().status == 'pending'
+        && incoming().adminNotes == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidSubmissionRequest(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // /payments/{paymentId} - strictly admin-only
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(paymentId)
+        && isAdmin()
+        && isValidPaymentRecord(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(paymentId)
+        && isAdmin()
+        && isValidPaymentRecord(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+  }
+}

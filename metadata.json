@@ -1,0 +1,6 @@
+{
+  "name": "Guia Pesqueira",
+  "description": "O principal guia digital de comércio, empresas, estabelecimentos e profissionais de Pesqueira-PE e região.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
