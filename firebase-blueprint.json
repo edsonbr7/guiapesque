@@ -237,7 +237,8 @@
         },
         "logoUrl": {
           "type": "string",
-          "maxLength": 120000
+          "maxLength": 2000,
+          "pattern": "^$|^https?://[^\\s]+$|^/(src/)?assets/[^\\s]+$"
         },
         "galleryUrls": {
           "type": "array"
@@ -316,7 +317,8 @@
         },
         "imageUrl": {
           "type": "string",
-          "maxLength": 120000
+          "maxLength": 2000,
+          "pattern": "^$|^https?://[^\\s]+$|^/(src/)?assets/[^\\s]+$"
         },
         "listingId": {
           "type": "string",
@@ -408,11 +410,13 @@
         "whatsapp": {
           "type": "string",
           "maxLength": 30,
-          "minLength": 8
+          "minLength": 10,
+          "pattern": "^[0-9+()\\s\\-]+$"
         },
         "phone": {
           "type": "string",
-          "maxLength": 30
+          "maxLength": 30,
+          "pattern": "^[0-9+()\\s\\-]*$"
         },
         "address": {
           "type": "string",

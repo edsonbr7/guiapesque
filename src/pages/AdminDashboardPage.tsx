@@ -22,7 +22,6 @@ import {
   ShieldCheck,
   Tag,
   Trash2,
-  UploadCloud,
   Users,
   X,
   XCircle,
@@ -44,7 +43,13 @@ import { AdminListingModal } from '../components/admin/AdminListingModal';
 import { FIELD_LIMITS, OWNER_ADMIN_EMAIL } from '../constants/defaults';
 import { useGuia } from '../context/GuiaContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { formatCurrencyBRL, formatDateBR, sanitizeId, uploadImageAsset } from '../lib/utils';
+import {
+  formatCurrencyBRL,
+  formatDateBR,
+  isValidImageUrl,
+  normalizeAndValidateImageUrl,
+  sanitizeId,
+} from '../lib/utils';
 import {
   AdminUser,
   Category,
@@ -72,6 +77,8 @@ export function AdminDashboardPage() {
   const {
     user,
     authReady,
+    authLoading,
+    authError,
     isAdmin,
     adminChecking,
     signInWithGoogle,
@@ -130,7 +137,6 @@ export function AdminDashboardPage() {
   const [promoDiscount, setPromoDiscount] = useState('');
   const [promoValidUntil, setPromoValidUntil] = useState('');
   const [promoImageUrl, setPromoImageUrl] = useState('');
-  const [promoUploading, setPromoUploading] = useState(false);
 
   // Estados de Edição de Plano
   const [editingPlan, setEditingPlan] = useState<Plan | null>(null);
@@ -292,14 +298,29 @@ export function AdminDashboardPage() {
                 Entre com a conta Google autorizada do proprietário para gerenciar empresas,
                 aprovar solicitações, publicar promoções e acompanhar os planos.
               </p>
+              {authError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800">
+                  {authError}
+                </div>
+              )}
               <button
                 type="button"
                 onClick={signInWithGoogle}
-                className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-[#0A3D2E] text-white text-sm font-bold hover:bg-[#06281E] transition-colors min-h-[48px] cursor-pointer"
+                disabled={authLoading}
+                className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-xl bg-[#0A3D2E] text-white text-sm font-bold hover:bg-[#06281E] disabled:opacity-60 transition-colors min-h-[48px] cursor-pointer"
               >
-                <ShieldCheck className="w-5 h-5 text-[#FB923C]" />
-                <span>Entrar com Google (Administrador)</span>
+                {authLoading ? (
+                  <Loader2 className="w-5 h-5 animate-spin text-[#FB923C]" />
+                ) : (
+                  <ShieldCheck className="w-5 h-5 text-[#FB923C]" />
+                )}
+                <span>
+                  {authLoading ? 'Conectando ao Google...' : 'Entrar com Google (Administrador)'}
+                </span>
               </button>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Suporta pop-up no computador e redirecionamento seguro em dispositivos móveis.
+              </p>
             </div>
           )}
 
@@ -340,8 +361,8 @@ export function AdminDashboardPage() {
       instagram: req.instagram,
       openingHours: req.openingHours,
       mapsQuery: `${req.address}, ${req.cityName} - PE`.slice(0, FIELD_LIMITS.MAPS_MAX),
-      logoUrl: req.photoUrls?.[0] || '',
-      galleryUrls: req.photoUrls || [],
+      logoUrl: (req.photoUrls || []).find((u) => isValidImageUrl(u, false)) || '',
+      galleryUrls: (req.photoUrls || []).filter((u) => isValidImageUrl(u, false)).slice(0, FIELD_LIMITS.GALLERY_MAX),
       ownerName: req.ownerName,
       subscriptionStatus: chosenPlan === 'free' ? 'free' : 'active',
       subscriptionExpiresAt: '',
@@ -541,21 +562,6 @@ export function AdminDashboardPage() {
     }
   };
 
-  const handlePromoImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setPromoUploading(true);
-    try {
-      const res = await uploadImageAsset(file, 'promotions', `promo-${Date.now()}`);
-      setPromoImageUrl(res.url);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erro no upload da imagem.', 'error');
-    } finally {
-      setPromoUploading(false);
-      e.target.value = '';
-    }
-  };
-
   const handleCreatePromotion = async (e: React.FormEvent) => {
     e.preventDefault();
     const linked = listings.find((l) => l.id === promoListingId);
@@ -563,16 +569,21 @@ export function AdminDashboardPage() {
       showToast('Selecione uma empresa e informe o título da promoção.', 'error');
       return;
     }
+    const imageCheck = normalizeAndValidateImageUrl(promoImageUrl, true);
+    if (!imageCheck.valid) {
+      showToast(imageCheck.error || 'URL da imagem da promoção inválida.', 'error');
+      return;
+    }
     const promoId = sanitizeId(`${promoTitle}-${Date.now()}`).slice(0, 96);
     try {
       await setDoc(doc(db, 'promotions', promoId), {
         title: promoTitle.trim().slice(0, 120),
         description: promoDesc.trim().slice(0, FIELD_LIMITS.PROMO_DESC_MAX),
-        imageUrl: promoImageUrl.trim().slice(0, FIELD_LIMITS.IMAGE_URL_MAX),
+        imageUrl: imageCheck.url,
         listingId: linked.id,
         listingName: linked.name.slice(0, 120),
-        whatsapp: linked.whatsapp || linked.phone,
-        cityName: linked.cityName,
+        whatsapp: (linked.whatsapp || linked.phone || '').slice(0, FIELD_LIMITS.PHONE_MAX),
+        cityName: linked.cityName.slice(0, 100),
         validUntil: promoValidUntil || '2026-12-31',
         discountLabel: promoDiscount.trim().slice(0, 40) || 'Oferta Especial',
         isActive: true,
@@ -1602,31 +1613,19 @@ export function AdminDashboardPage() {
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Imagem da promoção
+                  URL da imagem da promoção
                 </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={promoImageUrl}
-                    onChange={(e) => setPromoImageUrl(e.target.value)}
-                    placeholder="URL ou faça upload"
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
-                  />
-                  <label className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1">
-                    <UploadCloud className="w-3.5 h-3.5" />
-                    <span>{promoUploading ? 'Enviando...' : 'Foto'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handlePromoImageUpload}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
+                <input
+                  type="url"
+                  maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
+                  value={promoImageUrl}
+                  onChange={(e) => setPromoImageUrl(e.target.value)}
+                  placeholder="https://exemplo.com/banner-promocao.jpg"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                />
               </div>
               <button
                 type="submit"
-                disabled={promoUploading}
                 className="w-full py-2.5 rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] cursor-pointer"
               >
                 Publicar promoção

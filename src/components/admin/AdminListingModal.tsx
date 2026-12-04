@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { Loader2, Trash2, UploadCloud, X } from 'lucide-react';
+import { Plus, Trash2, X } from 'lucide-react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { FIELD_LIMITS } from '../../constants/defaults';
 import { useGuia } from '../../context/GuiaContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { sanitizeId, uploadImageAsset } from '../../lib/utils';
+import { normalizeAndValidateImageUrl, sanitizeId } from '../../lib/utils';
 import { Listing, ListingType, PlanCode, SubscriptionStatus } from '../../types';
 
 interface AdminListingModalProps {
@@ -43,47 +43,28 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
   const [description, setDescription] = useState(listing?.description || '');
   const [logoUrl, setLogoUrl] = useState(listing?.logoUrl || '');
   const [galleryUrls, setGalleryUrls] = useState<string[]>(listing?.galleryUrls || []);
+  const [galleryInputUrl, setGalleryInputUrl] = useState('');
 
-  const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handleUploadLogo = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploading(true);
+  const handleAddGalleryUrl = () => {
     setErrorMsg('');
-    try {
-      const res = await uploadImageAsset(file, 'listings', listing?.id || `new-${Date.now()}`);
-      setLogoUrl(res.url);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao enviar logotipo.');
-    } finally {
-      setUploading(false);
-      e.target.value = '';
+    if (galleryUrls.length >= FIELD_LIMITS.GALLERY_MAX) {
+      setErrorMsg(`Limite máximo de ${FIELD_LIMITS.GALLERY_MAX} imagens na galeria.`);
+      return;
     }
-  };
-
-  const handleUploadGallery = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    setUploading(true);
-    setErrorMsg('');
-    try {
-      const remaining = FIELD_LIMITS.GALLERY_MAX - galleryUrls.length;
-      const selected = Array.from(files).slice(0, remaining);
-      const added: string[] = [];
-      for (const file of selected) {
-        const res = await uploadImageAsset(file, 'listings', listing?.id || `new-${Date.now()}`);
-        added.push(res.url);
-      }
-      setGalleryUrls((prev) => [...prev, ...added]);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao enviar fotos da galeria.');
-    } finally {
-      setUploading(false);
-      e.target.value = '';
+    const validation = normalizeAndValidateImageUrl(galleryInputUrl, false);
+    if (!validation.valid) {
+      setErrorMsg(validation.error || 'URL de imagem inválida para a galeria.');
+      return;
     }
+    if (galleryUrls.includes(validation.url)) {
+      setErrorMsg('Esta URL já está na galeria.');
+      return;
+    }
+    setGalleryUrls((prev) => [...prev, validation.url]);
+    setGalleryInputUrl('');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -94,6 +75,32 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
     if (cleanName.length < 2) {
       setErrorMsg('Informe um nome válido (mínimo 2 caracteres).');
       return;
+    }
+
+    const logoCheck = normalizeAndValidateImageUrl(logoUrl, true);
+    if (!logoCheck.valid) {
+      setErrorMsg(logoCheck.error || 'URL do logotipo inválida.');
+      return;
+    }
+
+    const finalGallery = [...galleryUrls];
+    if (galleryInputUrl.trim()) {
+      const pendingGalleryCheck = normalizeAndValidateImageUrl(galleryInputUrl, false);
+      if (!pendingGalleryCheck.valid) {
+        setErrorMsg(pendingGalleryCheck.error || 'URL da galeria inválida.');
+        return;
+      }
+      if (!finalGallery.includes(pendingGalleryCheck.url) && finalGallery.length < FIELD_LIMITS.GALLERY_MAX) {
+        finalGallery.push(pendingGalleryCheck.url);
+      }
+    }
+
+    for (const url of finalGallery) {
+      const check = normalizeAndValidateImageUrl(url, false);
+      if (!check.valid) {
+        setErrorMsg(check.error || 'Uma das URLs da galeria é inválida.');
+        return;
+      }
     }
 
     const cat = categories.find((c) => c.id === categoryId) || categories[0];
@@ -132,8 +139,8 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
       instagram: instagram.trim().slice(0, FIELD_LIMITS.INSTAGRAM_MAX),
       openingHours: openingHours.trim().slice(0, FIELD_LIMITS.HOURS_MAX),
       mapsQuery: mapsQuery.trim().slice(0, FIELD_LIMITS.MAPS_MAX),
-      logoUrl: logoUrl.trim().slice(0, FIELD_LIMITS.IMAGE_URL_MAX),
-      galleryUrls: galleryUrls.slice(0, FIELD_LIMITS.GALLERY_MAX),
+      logoUrl: logoCheck.url,
+      galleryUrls: finalGallery.slice(0, FIELD_LIMITS.GALLERY_MAX),
       ownerName: ownerName.trim().slice(0, FIELD_LIMITS.OWNER_MAX),
       subscriptionStatus,
       subscriptionExpiresAt: subscriptionExpiresAt.trim().slice(0, 40),
@@ -396,57 +403,58 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
             />
           </div>
 
-          {/* Logotipo e Galeria */}
+          {/* Logotipo e Galeria via URL (sem Base64 no Firestore) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Logotipo / Foto principal
+                URL do Logotipo / Foto principal
               </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={logoUrl}
-                  onChange={(e) => setLogoUrl(e.target.value)}
-                  placeholder="URL ou envie uma imagem"
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+              <input
+                type="url"
+                maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
+                value={logoUrl}
+                onChange={(e) => setLogoUrl(e.target.value)}
+                placeholder="https://exemplo.com/logo.jpg"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+              />
+              {logoUrl && normalizeAndValidateImageUrl(logoUrl, false).valid && (
+                <img
+                  src={logoUrl}
+                  alt="Prévia do logotipo"
+                  referrerPolicy="no-referrer"
+                  className="mt-2 w-14 h-14 rounded-lg object-cover border border-slate-200"
                 />
-                <label className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0">
-                  {uploading ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <UploadCloud className="w-3.5 h-3.5" />
-                  )}
-                  <span>Upload</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleUploadLogo}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+              )}
             </div>
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                Galeria de fotos ({galleryUrls.length}/{FIELD_LIMITS.GALLERY_MAX})
+                URLs da galeria ({galleryUrls.length}/{FIELD_LIMITS.GALLERY_MAX})
               </label>
-              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold cursor-pointer">
-                <UploadCloud className="w-3.5 h-3.5" />
-                <span>Adicionar fotos à galeria</span>
+              <div className="flex items-center gap-2">
                 <input
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  onChange={handleUploadGallery}
-                  className="hidden"
+                  type="url"
+                  maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
+                  value={galleryInputUrl}
+                  onChange={(e) => setGalleryInputUrl(e.target.value)}
+                  placeholder="https://exemplo.com/foto.jpg"
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
                 />
-              </label>
+                <button
+                  type="button"
+                  onClick={handleAddGalleryUrl}
+                  disabled={galleryUrls.length >= FIELD_LIMITS.GALLERY_MAX}
+                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adicionar</span>
+                </button>
+              </div>
               {galleryUrls.length > 0 && (
                 <div className="flex flex-wrap gap-2 mt-2">
                   {galleryUrls.map((url, idx) => (
                     <div key={idx} className="relative w-12 h-12 rounded-lg overflow-hidden border">
-                      <img src={url} alt="" className="w-full h-full object-cover" />
+                      <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                       <button
                         type="button"
                         onClick={() => setGalleryUrls((g) => g.filter((_, i) => i !== idx))}
@@ -504,7 +512,7 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
             </button>
             <button
               type="submit"
-              disabled={saving || uploading}
+              disabled={saving}
               className="px-6 py-2.5 rounded-xl bg-[#0A3D2E] text-white text-sm font-bold hover:bg-[#06281E] disabled:opacity-60 cursor-pointer"
             >
               {saving ? 'Salvando...' : isEditing ? 'Salvar alterações' : 'Publicar cadastro'}

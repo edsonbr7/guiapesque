@@ -41,6 +41,28 @@ service cloud.firestore {
       );
     }
 
+    function isValidImageUrl(url, allowEmpty) {
+      return url is string
+        && url.size() <= 2000
+        && ((allowEmpty && url.size() == 0)
+          || (url.size() >= 8
+            && !url.matches('^data:.*')
+            && url.matches('^(https?://|/(src/)?assets/)[^\\s]+$')));
+    }
+
+    function isValidImageUrlList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() < 1 || isValidImageUrl(listVal[0], false))
+        && (listVal.size() < 2 || isValidImageUrl(listVal[1], false))
+        && (listVal.size() < 3 || isValidImageUrl(listVal[2], false))
+        && (listVal.size() < 4 || isValidImageUrl(listVal[3], false))
+        && (listVal.size() < 5 || isValidImageUrl(listVal[4], false))
+        && (listVal.size() < 6 || isValidImageUrl(listVal[5], false))
+        && (listVal.size() < 7 || isValidImageUrl(listVal[6], false))
+        && (listVal.size() < 8 || isValidImageUrl(listVal[7], false));
+    }
+
     function isValidStringList(listVal, maxItems, maxItemLen) {
       return listVal is list
         && listVal.size() <= maxItems
@@ -131,13 +153,13 @@ service cloud.firestore {
         && data.instagram is string && data.instagram.size() <= 100
         && data.openingHours is string && data.openingHours.size() <= 300
         && data.mapsQuery is string && data.mapsQuery.size() <= 300
-        && data.logoUrl is string && data.logoUrl.size() <= 120000
-        && isValidStringList(data.galleryUrls, 8, 120000)
+        && isValidImageUrl(data.logoUrl, true)
+        && isValidImageUrlList(data.galleryUrls, 8)
         && data.ownerName is string && data.ownerName.size() <= 120
         && data.subscriptionStatus in ['free', 'active', 'pending', 'overdue', 'suspended']
         && data.subscriptionExpiresAt is string && data.subscriptionExpiresAt.size() <= 40
-        && data.viewsCount is number && data.viewsCount >= 0 && data.viewsCount <= 100000000
-        && data.whatsappClicks is number && data.whatsappClicks >= 0 && data.whatsappClicks <= 100000000
+        && data.viewsCount is int && data.viewsCount >= 0 && data.viewsCount <= 100000000
+        && data.whatsappClicks is int && data.whatsappClicks >= 0 && data.whatsappClicks <= 100000000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -155,7 +177,7 @@ service cloud.firestore {
         ])
         && data.title is string && data.title.size() >= 3 && data.title.size() <= 120
         && data.description is string && data.description.size() <= 1000
-        && data.imageUrl is string && data.imageUrl.size() <= 120000
+        && isValidImageUrl(data.imageUrl, true)
         && data.listingId is string && data.listingId.size() <= 128 && data.listingId.matches('^[a-zA-Z0-9_\\-]*$')
         && data.listingName is string && data.listingName.size() >= 2 && data.listingName.size() <= 120
         && data.whatsapp is string && data.whatsapp.size() <= 30
@@ -186,8 +208,9 @@ service cloud.firestore {
         && isValidId(data.categoryId)
         && data.categoryName is string && data.categoryName.size() >= 2 && data.categoryName.size() <= 100
         && data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 120
-        && data.whatsapp is string && data.whatsapp.size() >= 8 && data.whatsapp.size() <= 30
-        && data.phone is string && data.phone.size() <= 30
+        && data.whatsapp is string && data.whatsapp.size() >= 10 && data.whatsapp.size() <= 30
+        && data.whatsapp.matches('^[0-9+()\\s\\-]+$')
+        && data.phone is string && data.phone.size() <= 30 && data.phone.matches('^[0-9+()\\s\\-]*$')
         && data.address is string && data.address.size() <= 250
         && isValidId(data.cityId)
         && data.cityName is string && data.cityName.size() >= 2 && data.cityName.size() <= 100
@@ -195,7 +218,7 @@ service cloud.firestore {
         && data.instagram is string && data.instagram.size() <= 100
         && data.openingHours is string && data.openingHours.size() <= 300
         && data.desiredPlan in ['free', 'essential', 'premium']
-        && isValidStringList(data.photoUrls, 6, 120000)
+        && isValidImageUrlList(data.photoUrls, 6)
         && data.status in ['pending', 'approved', 'rejected']
         && data.adminNotes is string && data.adminNotes.size() <= 500
         && data.createdAt is timestamp
@@ -303,10 +326,20 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time) ||
         (existing().isActive == true
+          && existing().isDemo == false
+          && existing().viewsCount is int
+          && existing().viewsCount >= 0
+          && existing().viewsCount < 100000000
           && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount'])
+          && incoming().viewsCount is int
           && incoming().viewsCount == existing().viewsCount + 1) ||
         (existing().isActive == true
+          && existing().isDemo == false
+          && existing().whatsappClicks is int
+          && existing().whatsappClicks >= 0
+          && existing().whatsappClicks < 100000000
           && incoming().diff(existing()).affectedKeys().hasOnly(['whatsappClicks'])
+          && incoming().whatsappClicks is int
           && incoming().whatsappClicks == existing().whatsappClicks + 1)
       );
       allow delete: if isValidId(listingId) && isAdmin();
@@ -334,6 +367,7 @@ service cloud.firestore {
       allow get: if isValidId(requestId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(requestId)
+        && requestId.size() >= 6
         && isValidSubmissionRequest(incoming())
         && incoming().status == 'pending'
         && incoming().adminNotes == ''

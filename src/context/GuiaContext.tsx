@@ -1,8 +1,10 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
 } from 'firebase/auth';
 import {
@@ -27,11 +29,15 @@ import {
   OWNER_ADMIN_EMAIL,
 } from '../constants/defaults';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import { isEmbeddedIframe, isMobileBrowser } from '../lib/utils';
 import { Category, City, Listing, Plan, Promotion } from '../types';
 
 interface GuiaContextValue {
   user: User | null;
   authReady: boolean;
+  authLoading: boolean;
+  authError: string | null;
+  clearAuthError: () => void;
   isAdmin: boolean;
   adminChecking: boolean;
   signInWithGoogle: () => Promise<void>;
@@ -61,11 +67,37 @@ interface GuiaContextValue {
 
 const GuiaContext = createContext<GuiaContextValue | undefined>(undefined);
 
+const VIEW_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutos por empresa/dispositivo
+const WHATSAPP_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutos por clique em WhatsApp
+
+function formatAuthErrorMessage(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/popup-closed-by-user':
+      return 'Login cancelado antes da conclusão. Tente novamente quando desejar.';
+    case 'auth/popup-blocked':
+      return 'O navegador bloqueou a janela de login. Libere pop-ups ou tente novamente.';
+    case 'auth/unauthorized-domain':
+      return 'Este domínio precisa estar autorizado no Firebase Authentication para login via Google.';
+    case 'auth/network-request-failed':
+      return 'Falha de conexão ao autenticar com o Google. Verifique sua internet.';
+    default:
+      return err instanceof Error ? err.message : 'Não foi possível concluir o login com Google.';
+  }
+}
+
 export function GuiaProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminChecking, setAdminChecking] = useState(true);
+
+  const memoryMetricTimestampsRef = useRef<Record<string, number>>({});
 
   const [firestoreCities, setFirestoreCities] = useState<City[]>([]);
   const [firestoreCategories, setFirestoreCategories] = useState<Category[]>([]);
@@ -84,7 +116,15 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
   const [selectedCityId, setSelectedCityId] = useState<string>('pesqueira-pe');
 
   useEffect(() => {
+    let mounted = true;
+    getRedirectResult(auth).catch((err) => {
+      if (mounted) {
+        setAuthError(formatAuthErrorMessage(err));
+      }
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!mounted) return;
       setUser(firebaseUser);
       setAuthReady(true);
 
@@ -98,7 +138,7 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
       try {
         if (firebaseUser.email === OWNER_ADMIN_EMAIL) {
           setIsAdmin(true);
-          // Garante registro do administrador proprietário na coleção admins
+          // Garante o primeiro cadastro seguro do proprietário na coleção /admins/{uid}
           const adminRef = doc(db, 'admins', firebaseUser.uid);
           const existingAdmin = await getDoc(adminRef);
           if (!existingAdmin.exists()) {
@@ -117,11 +157,16 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
       } catch {
         setIsAdmin(firebaseUser.email === OWNER_ADMIN_EMAIL && firebaseUser.emailVerified);
       } finally {
-        setAdminChecking(false);
+        if (mounted) {
+          setAdminChecking(false);
+        }
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
 
   // Assinaturas Firestore em tempo real (regras respeitadas: público filtra ativos, admin lê tudo)
@@ -142,8 +187,8 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
         setLoadingStates((s) => ({ ...s, cities: false }));
       },
       (error) => {
-        console.error('Erro ao carregar cidades:', error);
         setLoadingStates((s) => ({ ...s, cities: false }));
+        handleFirestoreError(error, OperationType.LIST, 'cities');
       }
     );
 
@@ -161,8 +206,8 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
         setLoadingStates((s) => ({ ...s, categories: false }));
       },
       (error) => {
-        console.error('Erro ao carregar categorias:', error);
         setLoadingStates((s) => ({ ...s, categories: false }));
+        handleFirestoreError(error, OperationType.LIST, 'categories');
       }
     );
 
@@ -180,8 +225,8 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
         setLoadingStates((s) => ({ ...s, plans: false }));
       },
       (error) => {
-        console.error('Erro ao carregar planos:', error);
         setLoadingStates((s) => ({ ...s, plans: false }));
+        handleFirestoreError(error, OperationType.LIST, 'plans');
       }
     );
 
@@ -197,6 +242,7 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
         setLoadingStates((s) => ({ ...s, listings: false }));
       },
       (error) => {
+        setLoadingStates((s) => ({ ...s, listings: false }));
         handleFirestoreError(error, OperationType.LIST, 'listings');
       }
     );
@@ -213,6 +259,7 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
         setLoadingStates((s) => ({ ...s, promotions: false }));
       },
       (error) => {
+        setLoadingStates((s) => ({ ...s, promotions: false }));
         handleFirestoreError(error, OperationType.LIST, 'promotions');
       }
     );
@@ -226,11 +273,47 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, adminChecking, isAdmin]);
 
+  const clearAuthError = () => setAuthError(null);
+
   const signInWithGoogle = async () => {
-    await signInWithPopup(auth, googleProvider);
+    setAuthError(null);
+    setAuthLoading(true);
+    const inIframe = isEmbeddedIframe();
+    const isMobile = isMobileBrowser();
+
+    try {
+      // Em navegadores móveis fora de iframe, utiliza signInWithRedirect conforme suporte mobile;
+      // em desktop ou ambiente embarcado (iframe), prioriza signInWithPopup com fallback seguro.
+      if (isMobile && !inIframe) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') &&
+        !inIframe
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(formatAuthErrorMessage(redirectErr));
+        }
+      } else {
+        setAuthError(formatAuthErrorMessage(err));
+      }
+    } finally {
+      setAuthLoading(false);
+    }
   };
 
   const signOutUser = async () => {
+    setAuthError(null);
     await signOut(auth);
   };
 
@@ -252,11 +335,31 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
   const hasSeededCatalog =
     firestoreCities.length > 0 && firestoreCategories.length > 0 && firestorePlans.length > 0;
 
+  const canRecordMetric = (storageKey: string, cooldownMs: number): boolean => {
+    if (typeof navigator !== 'undefined' && navigator.webdriver) {
+      return false;
+    }
+    const now = Date.now();
+    const memLast = memoryMetricTimestampsRef.current[storageKey] || 0;
+    if (now - memLast < cooldownMs) return false;
+
+    try {
+      const saved = Number(localStorage.getItem(storageKey) || '0');
+      if (saved && now - saved < cooldownMs) {
+        memoryMetricTimestampsRef.current[storageKey] = saved;
+        return false;
+      }
+      localStorage.setItem(storageKey, String(now));
+    } catch {
+      // Fallback silencioso para memória se localStorage estiver bloqueado
+    }
+    memoryMetricTimestampsRef.current[storageKey] = now;
+    return true;
+  };
+
   const trackListingView = async (listingId: string) => {
     if (usingDemoListings || listingId.startsWith('demo-')) return;
-    const sessionKey = `gp_viewed_${listingId}`;
-    if (sessionStorage.getItem(sessionKey)) return;
-    sessionStorage.setItem(sessionKey, '1');
+    if (!canRecordMetric(`gp_view_ts_${listingId}`, VIEW_COOLDOWN_MS)) return;
     try {
       await updateDoc(doc(db, 'listings', listingId), {
         viewsCount: increment(1),
@@ -268,6 +371,7 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
 
   const trackWhatsappClick = async (listingId: string) => {
     if (usingDemoListings || listingId.startsWith('demo-')) return;
+    if (!canRecordMetric(`gp_wa_ts_${listingId}`, WHATSAPP_COOLDOWN_MS)) return;
     try {
       await updateDoc(doc(db, 'listings', listingId), {
         whatsappClicks: increment(1),
@@ -378,6 +482,9 @@ export function GuiaProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         authReady,
+        authLoading,
+        authError,
+        clearAuthError,
         isAdmin,
         adminChecking,
         signInWithGoogle,

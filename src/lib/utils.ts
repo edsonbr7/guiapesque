@@ -1,6 +1,3 @@
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { storage } from './firebase';
-
 export function slugify(text: string): string {
   return text
     .normalize('NFD')
@@ -79,76 +76,77 @@ export function sanitizeInstagramHandle(input: string): string {
   return `https://instagram.com/${encodeURIComponent(handle)}`;
 }
 
-async function compressImageToDataUrl(file: File, maxDim = 640, quality = 0.72): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Falha ao ler arquivo de imagem.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Arquivo não é uma imagem válida.'));
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Contexto gráfico indisponível.'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        let dataUrl = canvas.toDataURL('image/jpeg', quality);
-        if (dataUrl.length > 95000) {
-          dataUrl = canvas.toDataURL('image/jpeg', 0.48);
-        }
-        if (dataUrl.length > 110000) {
-          reject(new Error('Imagem muito grande após compressão. Utilize uma foto menor ou informe o link da imagem.'));
-          return;
-        }
-        resolve(dataUrl);
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
-  });
-}
+const IMAGE_URL_REGEX = /^(https?:\/\/|\/(src\/)?assets\/)[^\s]+$/i;
 
-export interface UploadImageResult {
+export interface ImageUrlValidationResult {
+  valid: boolean;
   url: string;
-  usedStorage: boolean;
-  notice?: string;
+  error?: string;
 }
 
-export async function uploadImageAsset(
-  file: File,
-  folder: 'listings' | 'promotions' | 'submissions',
-  entityId: string
-): Promise<UploadImageResult> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Selecione apenas arquivos de imagem (JPG, PNG ou WebP).');
-  }
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error('A imagem deve ter no máximo 5 MB.');
-  }
+/**
+ * Interface extensível para futura integração com provedor de armazenamento próprio
+ * (ex.: Cloudflare R2, S3 ou Firebase Storage em plano compatível) sem alterar o schema do Firestore.
+ */
+export interface ExternalImageStorageAdapter {
+  providerName: string;
+  uploadAndGetUrl: (file: File, folder: 'listings' | 'promotions' | 'submissions') => Promise<string>;
+}
 
-  const safeName = `${Date.now()}-${slugify(file.name.replace(/\.[^.]+$/, '')) || 'foto'}.jpg`;
-  const storagePath = `${folder}/${entityId}/${safeName}`;
+export function isValidImageUrl(rawUrl: string, allowEmpty = false): boolean {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return allowEmpty;
+  if (trimmed.length > 2000 || trimmed.length < 8) return false;
+  if (/^data:/i.test(trimmed)) return false;
+  return IMAGE_URL_REGEX.test(trimmed);
+}
 
-  try {
-    const storageRef = ref(storage, storagePath);
-    const snapshot = await uploadBytes(storageRef, file, {
-      contentType: file.type,
-    });
-    const url = await getDownloadURL(snapshot.ref);
-    return { url, usedStorage: true };
-  } catch {
-    // Fallback controlado caso o bucket do Firebase Storage ainda não tenha sido ativado no Console
-    const dataUrl = await compressImageToDataUrl(file);
+export function normalizeAndValidateImageUrl(
+  rawUrl: string,
+  allowEmpty = false
+): ImageUrlValidationResult {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) {
+    return allowEmpty
+      ? { valid: true, url: '' }
+      : { valid: false, url: '', error: 'Informe uma URL de imagem válida.' };
+  }
+  if (/^data:/i.test(trimmed)) {
     return {
-      url: dataUrl,
-      usedStorage: false,
-      notice:
-        'Imagem otimizada localmente porque o Firebase Storage ainda não foi ativado ou liberado nas regras.',
+      valid: false,
+      url: trimmed,
+      error: 'Imagens em Base64 não são permitidas no banco. Utilize uma URL pública (https://...).',
     };
+  }
+  if (trimmed.length > 2000) {
+    return {
+      valid: false,
+      url: trimmed,
+      error: 'A URL da imagem deve ter no máximo 2.000 caracteres.',
+    };
+  }
+  if (!IMAGE_URL_REGEX.test(trimmed)) {
+    return {
+      valid: false,
+      url: trimmed,
+      error: 'Informe uma URL válida iniciando com https:// (sem espaços).',
+    };
+  }
+  return { valid: true, url: trimmed };
+}
+
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+    navigator.userAgent
+  );
+}
+
+export function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
   }
 }

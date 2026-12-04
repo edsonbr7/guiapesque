@@ -1,16 +1,53 @@
-import React, { useState } from 'react';
-import { CheckCircle2, ImagePlus, Loader2, ShieldCheck, Trash2, UploadCloud } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { CheckCircle2, ImagePlus, Link2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FIELD_LIMITS } from '../constants/defaults';
 import { useGuia } from '../context/GuiaContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { formatCurrencyBRL, sanitizeId, uploadImageAsset } from '../lib/utils';
+import { formatCurrencyBRL, normalizeAndValidateImageUrl, sanitizeId } from '../lib/utils';
 import { ListingType, PlanCode } from '../types';
+
+const SUBMISSION_HISTORY_KEY = 'gp_submission_timestamps';
+const MIN_COOLDOWN_MS = 60 * 1000; // 1 minuto entre envios
+const MAX_SUBMISSIONS_PER_HOUR = 3;
+
+function checkSubmissionRateLimit(): string | null {
+  try {
+    const raw = localStorage.getItem(SUBMISSION_HISTORY_KEY);
+    const list: number[] = raw ? JSON.parse(raw) : [];
+    const now = Date.now();
+    const recent = list.filter((ts) => typeof ts === 'number' && now - ts < 60 * 60 * 1000);
+    if (recent.length > 0 && now - recent[recent.length - 1] < MIN_COOLDOWN_MS) {
+      const secs = Math.ceil((MIN_COOLDOWN_MS - (now - recent[recent.length - 1])) / 1000);
+      return `Aguarde ${secs} segundos antes de enviar outra solicitação.`;
+    }
+    if (recent.length >= MAX_SUBMISSIONS_PER_HOUR) {
+      return 'Limite temporário de envios atingido neste navegador. Tente novamente em alguns minutos.';
+    }
+  } catch {
+    // Fallback silencioso caso localStorage não esteja disponível
+  }
+  return null;
+}
+
+function recordSubmissionTimestamp() {
+  try {
+    const raw = localStorage.getItem(SUBMISSION_HISTORY_KEY);
+    const list: number[] = raw ? JSON.parse(raw) : [];
+    const now = Date.now();
+    const recent = list.filter((ts) => typeof ts === 'number' && now - ts < 60 * 60 * 1000);
+    recent.push(now);
+    localStorage.setItem(SUBMISSION_HISTORY_KEY, JSON.stringify(recent));
+  } catch {
+    // Ignorar falha de armazenamento local
+  }
+}
 
 export function SubmitBusinessPage() {
   const [searchParams] = useSearchParams();
   const { categories, cities, plans } = useGuia();
+  const formOpenedAtRef = useRef<number>(Date.now());
 
   const initialPlan = (searchParams.get('plano') as PlanCode) || 'essential';
   const validInitialPlan: PlanCode = ['free', 'essential', 'premium'].includes(initialPlan)
@@ -31,46 +68,37 @@ export function SubmitBusinessPage() {
   const [instagram, setInstagram] = useState('');
   const [description, setDescription] = useState('');
   const [desiredPlan, setDesiredPlan] = useState<PlanCode>(validInitialPlan);
+  const [photoInputUrl, setPhotoInputUrl] = useState('');
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
+  const [photoError, setPhotoError] = useState('');
 
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [uploadNotice, setUploadNotice] = useState('');
+  // Campo oculto anti-bot (honeypot)
+  const [honeypotWebsite, setHoneypotWebsite] = useState('');
+
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submittedId, setSubmittedId] = useState('');
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-
+  const handleAddPhotoUrl = () => {
+    setPhotoError('');
     if (photoUrls.length >= FIELD_LIMITS.SUBMISSION_PHOTOS_MAX) {
-      setErrorMsg(`Limite máximo de ${FIELD_LIMITS.SUBMISSION_PHOTOS_MAX} fotos por solicitação.`);
+      setPhotoError(`Limite máximo de ${FIELD_LIMITS.SUBMISSION_PHOTOS_MAX} links de fotos.`);
       return;
     }
 
-    setUploadingPhoto(true);
-    setErrorMsg('');
-    setUploadNotice('');
-
-    try {
-      const remaining = FIELD_LIMITS.SUBMISSION_PHOTOS_MAX - photoUrls.length;
-      const selectedFiles = Array.from(files).slice(0, remaining);
-      const batchId = `sub-${Date.now()}`;
-      const newUrls: string[] = [];
-
-      for (const file of selectedFiles) {
-        const res = await uploadImageAsset(file, 'submissions', batchId);
-        newUrls.push(res.url);
-        if (res.notice) setUploadNotice(res.notice);
-      }
-
-      setPhotoUrls((prev) => [...prev, ...newUrls]);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao processar foto.');
-    } finally {
-      setUploadingPhoto(false);
-      e.target.value = '';
+    const validation = normalizeAndValidateImageUrl(photoInputUrl, false);
+    if (!validation.valid) {
+      setPhotoError(validation.error || 'Informe uma URL de imagem válida.');
+      return;
     }
+
+    if (photoUrls.includes(validation.url)) {
+      setPhotoError('Esta URL de imagem já foi adicionada.');
+      return;
+    }
+
+    setPhotoUrls((prev) => [...prev, validation.url]);
+    setPhotoInputUrl('');
   };
 
   const removePhoto = (index: number) => {
@@ -79,11 +107,25 @@ export function SubmitBusinessPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setErrorMsg('');
+
+    // Proteção anti-bot (honeypot + tempo mínimo de preenchimento)
+    if (honeypotWebsite.trim().length > 0 || Date.now() - formOpenedAtRef.current < 2000) {
+      setErrorMsg('Não foi possível validar o envio. Confira os campos e tente novamente.');
+      return;
+    }
+
+    const rateLimitMsg = checkSubmissionRateLimit();
+    if (rateLimitMsg) {
+      setErrorMsg(rateLimitMsg);
+      return;
+    }
 
     const cleanName = businessName.trim();
     const cleanOwner = ownerName.trim();
     const cleanWhatsapp = whatsapp.trim();
+    const cleanPhone = (phone.trim() || cleanWhatsapp).slice(0, FIELD_LIMITS.PHONE_MAX);
 
     if (cleanName.length < FIELD_LIMITS.NAME_MIN || cleanName.length > FIELD_LIMITS.NAME_MAX) {
       setErrorMsg('Informe o nome da empresa ou profissional (entre 2 e 120 caracteres).');
@@ -93,9 +135,33 @@ export function SubmitBusinessPage() {
       setErrorMsg('Informe o nome do responsável.');
       return;
     }
-    if (cleanWhatsapp.replace(/\D/g, '').length < 10) {
-      setErrorMsg('Informe um número de WhatsApp válido com DDD (ex: 87 99999-9999).');
+    if (
+      cleanWhatsapp.length < 10 ||
+      cleanWhatsapp.replace(/\D/g, '').length < 10 ||
+      !/^[0-9+()\s-]+$/.test(cleanWhatsapp)
+    ) {
+      setErrorMsg('Informe um número de WhatsApp válido com DDD (ex: (87) 99999-9999).');
       return;
+    }
+    if (cleanPhone && !/^[0-9+()\s-]+$/.test(cleanPhone)) {
+      setErrorMsg('O telefone alternativo deve conter apenas números, espaços, parênteses ou hífen.');
+      return;
+    }
+
+    // Se o usuário digitou uma URL no campo e esqueceu de clicar em "Adicionar", inclui se for válida
+    let finalPhotoUrls = [...photoUrls];
+    if (photoInputUrl.trim()) {
+      const pendingCheck = normalizeAndValidateImageUrl(photoInputUrl, false);
+      if (!pendingCheck.valid) {
+        setErrorMsg(pendingCheck.error || 'Verifique a URL da foto informada.');
+        return;
+      }
+      if (
+        !finalPhotoUrls.includes(pendingCheck.url) &&
+        finalPhotoUrls.length < FIELD_LIMITS.SUBMISSION_PHOTOS_MAX
+      ) {
+        finalPhotoUrls.push(pendingCheck.url);
+      }
     }
 
     const selectedCategory = categories.find((c) => c.id === categoryId);
@@ -116,7 +182,7 @@ export function SubmitBusinessPage() {
       categoryId: selectedCategory.id,
       categoryName: selectedCategory.name.slice(0, 100),
       whatsapp: cleanWhatsapp.slice(0, FIELD_LIMITS.PHONE_MAX),
-      phone: (phone.trim() || cleanWhatsapp).slice(0, FIELD_LIMITS.PHONE_MAX),
+      phone: cleanPhone,
       address: address.trim().slice(0, FIELD_LIMITS.ADDRESS_MAX),
       cityId: selectedCity.id,
       cityName: selectedCity.name.slice(0, 100),
@@ -124,7 +190,7 @@ export function SubmitBusinessPage() {
       instagram: instagram.trim().slice(0, FIELD_LIMITS.INSTAGRAM_MAX),
       openingHours: openingHours.trim().slice(0, FIELD_LIMITS.HOURS_MAX),
       desiredPlan,
-      photoUrls: photoUrls.slice(0, FIELD_LIMITS.SUBMISSION_PHOTOS_MAX),
+      photoUrls: finalPhotoUrls.slice(0, FIELD_LIMITS.SUBMISSION_PHOTOS_MAX),
       status: 'pending' as const,
       adminNotes: '',
       createdAt: serverTimestamp(),
@@ -133,13 +199,14 @@ export function SubmitBusinessPage() {
 
     try {
       await setDoc(doc(db, 'submissionRequests', reqId), payload);
+      recordSubmissionTimestamp();
       setSubmittedId(reqId);
     } catch (error) {
       try {
         handleFirestoreError(error, OperationType.CREATE, `submissionRequests/${reqId}`);
       } catch {
         setErrorMsg(
-          'Não foi possível enviar sua solicitação no momento. Verifique sua conexão e tente novamente.'
+          'Não foi possível enviar sua solicitação no momento. Verifique os dados informados e tente novamente.'
         );
       }
     } finally {
@@ -182,7 +249,9 @@ export function SubmitBusinessPage() {
                 setDescription('');
                 setInstagram('');
                 setOpeningHours('');
+                setPhotoInputUrl('');
                 setPhotoUrls([]);
+                formOpenedAtRef.current = Date.now();
               }}
               className="w-full sm:w-auto px-6 py-3 rounded-xl border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
@@ -211,6 +280,19 @@ export function SubmitBusinessPage() {
         onSubmit={handleSubmit}
         className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-8 space-y-6"
       >
+        {/* Campo honeypot oculto para bloquear bots automatizados */}
+        <div className="sr-only" aria-hidden="true">
+          <label htmlFor="companyWebsite">Site da empresa</label>
+          <input
+            id="companyWebsite"
+            type="text"
+            tabIndex={-1}
+            autoComplete="off"
+            value={honeypotWebsite}
+            onChange={(e) => setHoneypotWebsite(e.target.value)}
+          />
+        </div>
+
         {errorMsg && (
           <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
             {errorMsg}
@@ -438,34 +520,43 @@ export function SubmitBusinessPage() {
           </div>
         </div>
 
-        {/* Upload de Fotos */}
+        {/* Fotos por URL */}
         <div>
-          <label className="block text-sm font-bold text-[#111C18] mb-1.5">
-            Logotipo e fotos do estabelecimento (até {FIELD_LIMITS.SUBMISSION_PHOTOS_MAX} fotos)
+          <label className="block text-sm font-bold text-[#111C18] mb-1.5" htmlFor="photoInputUrl">
+            Links do logotipo e fotos do estabelecimento (até {FIELD_LIMITS.SUBMISSION_PHOTOS_MAX} URLs)
           </label>
-          <div className="border-2 border-dashed border-slate-200 rounded-2xl p-5 text-center">
-            <label className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-[#111C18] cursor-pointer transition-colors min-h-[44px]">
-              {uploadingPhoto ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <UploadCloud className="w-4 h-4 text-[#0A3D2E]" />
-              )}
-              <span>{uploadingPhoto ? 'Enviando fotos...' : 'Selecionar fotos do dispositivo'}</span>
-              <input
-                type="file"
-                accept="image/*"
-                multiple
-                onChange={handlePhotoUpload}
-                disabled={uploadingPhoto}
-                className="hidden"
-              />
-            </label>
-            <p className="text-xs text-slate-500 mt-2">
-              Formatos JPG, PNG ou WebP (máx. 5 MB por arquivo).
+          <div className="border border-slate-200 rounded-2xl p-4 sm:p-5 bg-slate-50/50 space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  id="photoInputUrl"
+                  type="url"
+                  maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
+                  value={photoInputUrl}
+                  onChange={(e) => {
+                    setPhotoInputUrl(e.target.value);
+                    if (photoError) setPhotoError('');
+                  }}
+                  placeholder="https://exemplo.com/foto-da-empresa.jpg"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:border-[#0A3D2E] min-h-[44px]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleAddPhotoUrl}
+                disabled={photoUrls.length >= FIELD_LIMITS.SUBMISSION_PHOTOS_MAX}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#0A3D2E] text-white text-xs sm:text-sm font-bold hover:bg-[#06281E] disabled:opacity-50 transition-colors min-h-[44px] cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Adicionar foto</span>
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              Cole links diretos de imagens (iniciando com https://). Nesta versão as fotos são
+              referenciadas por URL para manter o aplicativo leve e seguro no banco de dados.
             </p>
-            {uploadNotice && (
-              <p className="text-xs text-[#C2410C] mt-2">{uploadNotice}</p>
-            )}
+            {photoError && <p className="text-xs font-medium text-red-700">{photoError}</p>}
           </div>
 
           {photoUrls.length > 0 && (
@@ -510,7 +601,7 @@ export function SubmitBusinessPage() {
 
           <button
             type="submit"
-            disabled={submitting || uploadingPhoto}
+            disabled={submitting}
             className="px-7 py-3.5 rounded-xl bg-[#EA580C] text-white text-sm font-bold hover:bg-[#C2410C] disabled:opacity-60 transition-colors min-h-[48px] whitespace-nowrap cursor-pointer"
           >
             {submitting ? 'Enviando solicitação...' : 'Enviar para aprovação'}
