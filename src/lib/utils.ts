@@ -18,14 +18,36 @@ export function normalizeSearchText(text: string): string {
 
 export function getTimestampMillis(ts: unknown): number {
   if (!ts) return 0;
-  if (typeof ts === 'number') return ts;
-  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
-    const fn = (ts as { toMillis?: () => number }).toMillis;
-    if (typeof fn === 'function') return fn();
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+  if (ts instanceof Date) {
+    const ms = ts.getTime();
+    return Number.isFinite(ms) ? ms : 0;
   }
-  if (typeof ts === 'object' && ts !== null && 'seconds' in ts) {
-    const secs = (ts as { seconds?: number }).seconds;
-    if (typeof secs === 'number') return secs * 1000;
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  if (typeof ts === 'object' && ts !== null) {
+    const maybeTs = ts as {
+      toMillis?: () => number;
+      seconds?: number;
+      nanoseconds?: number;
+    };
+    if (typeof maybeTs.toMillis === 'function') {
+      try {
+        const ms = maybeTs.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      } catch {
+        // Fallback para leitura direta de seconds/nanoseconds
+      }
+    }
+    if (typeof maybeTs.seconds === 'number' && Number.isFinite(maybeTs.seconds)) {
+      const nanos =
+        typeof maybeTs.nanoseconds === 'number' && Number.isFinite(maybeTs.nanoseconds)
+          ? maybeTs.nanoseconds / 1e6
+          : 0;
+      return maybeTs.seconds * 1000 + nanos;
+    }
   }
   return 0;
 }
