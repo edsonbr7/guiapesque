@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertCircle, ImageOff, Info, Plus, Trash2, X } from 'lucide-react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { FIELD_LIMITS } from '../../constants/defaults';
 import { useGuia } from '../../context/GuiaContext';
@@ -44,9 +44,20 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
   const [logoUrl, setLogoUrl] = useState(listing?.logoUrl || '');
   const [galleryUrls, setGalleryUrls] = useState<string[]>(listing?.galleryUrls || []);
   const [galleryInputUrl, setGalleryInputUrl] = useState('');
+  const [logoPreviewFailed, setLogoPreviewFailed] = useState(false);
+  const [failedGalleryUrls, setFailedGalleryUrls] = useState<Record<string, boolean>>({});
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const logoValidation = useMemo(() => normalizeAndValidateImageUrl(logoUrl, true), [logoUrl]);
+
+  const handleLogoUrlChange = (raw: string) => {
+    const check = normalizeAndValidateImageUrl(raw, true);
+    const nextUrl = check.valid && check.notice ? check.url : raw;
+    setLogoUrl(nextUrl);
+    setLogoPreviewFailed(false);
+  };
 
   const handleAddGalleryUrl = () => {
     setErrorMsg('');
@@ -144,8 +155,8 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
       ownerName: ownerName.trim().slice(0, FIELD_LIMITS.OWNER_MAX),
       subscriptionStatus,
       subscriptionExpiresAt: subscriptionExpiresAt.trim().slice(0, 40),
-      viewsCount: listing?.viewsCount ?? 0,
-      whatsappClicks: listing?.whatsappClicks ?? 0,
+      viewsCount: Math.max(0, Math.trunc(Number(listing?.viewsCount ?? 0) || 0)),
+      whatsappClicks: Math.max(0, Math.trunc(Number(listing?.whatsappClicks ?? 0) || 0)),
       updatedAt: serverTimestamp(),
     };
 
@@ -162,11 +173,17 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
       }
       onClose();
     } catch (error) {
-      handleFirestoreError(
-        error,
-        isEditing ? OperationType.UPDATE : OperationType.CREATE,
-        `listings/${docId}`
-      );
+      try {
+        handleFirestoreError(
+          error,
+          isEditing ? OperationType.UPDATE : OperationType.CREATE,
+          `listings/${docId}`
+        );
+      } catch {
+        setErrorMsg(
+          'Não foi possível salvar no Firestore. Verifique sua permissão administrativa e os campos informados.'
+        );
+      }
     } finally {
       setSaving(false);
     }
@@ -404,68 +421,164 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
           </div>
 
           {/* Logotipo e Galeria via URL (sem Base64 no Firestore) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-100">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                URL do Logotipo / Foto principal
-              </label>
-              <input
-                type="url"
-                maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
-                value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
-                placeholder="https://exemplo.com/logo.jpg"
-                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
-              />
-              {logoUrl && normalizeAndValidateImageUrl(logoUrl, false).valid && (
-                <img
-                  src={logoUrl}
-                  alt="Prévia do logotipo"
-                  referrerPolicy="no-referrer"
-                  className="mt-2 w-14 h-14 rounded-lg object-cover border border-slate-200"
-                />
-              )}
+          <div className="space-y-4 pt-3 border-t border-slate-100">
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 leading-relaxed flex items-start gap-2">
+              <Info className="w-4 h-4 text-[#0A3D2E] shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold text-[#111C18]">Como inserir imagens por link:</span>{' '}
+                cole links diretos públicos (terminando em .jpg/.png/.webp via{' '}
+                <strong>ImgBB</strong> ou <strong>Postimages</strong>) ou um link compartilhado do{' '}
+                <strong>Google Drive</strong> (marcado como{' '}
+                <em>"Qualquer pessoa com o link"</em>). Links de postagens do Instagram ou notas
+                privadas do Google Keep são bloqueados pela origem e não carregam.
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                URLs da galeria ({galleryUrls.length}/{FIELD_LIMITS.GALLERY_MAX})
-              </label>
-              <div className="flex items-center gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  URL do Logotipo / Foto principal
+                </label>
                 <input
                   type="url"
                   maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
-                  value={galleryInputUrl}
-                  onChange={(e) => setGalleryInputUrl(e.target.value)}
-                  placeholder="https://exemplo.com/foto.jpg"
-                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  value={logoUrl}
+                  onChange={(e) => handleLogoUrlChange(e.target.value)}
+                  placeholder="https://i.ibb.co/... ou link do Google Drive"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
                 />
-                <button
-                  type="button"
-                  onClick={handleAddGalleryUrl}
-                  disabled={galleryUrls.length >= FIELD_LIMITS.GALLERY_MAX}
-                  className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Adicionar</span>
-                </button>
+
+                {logoUrl.trim() && !logoValidation.valid && (
+                  <div className="mt-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-800 flex items-start gap-1.5 leading-relaxed">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{logoValidation.error}</span>
+                  </div>
+                )}
+
+                {logoUrl.trim() && logoValidation.valid && logoValidation.notice && (
+                  <p className="mt-1.5 text-[11px] text-emerald-700 leading-snug">
+                    {logoValidation.notice}
+                  </p>
+                )}
+
+                {logoUrl.trim() && logoValidation.valid && logoValidation.warning && (
+                  <p className="mt-1.5 text-[11px] text-amber-700 leading-snug">
+                    {logoValidation.warning}
+                  </p>
+                )}
+
+                {logoUrl.trim() && logoValidation.valid && logoValidation.url && (
+                  <div className="mt-2 flex items-center gap-3">
+                    {!logoPreviewFailed ? (
+                      <img
+                        key={logoValidation.url}
+                        src={logoValidation.url}
+                        alt="Prévia do logotipo"
+                        referrerPolicy="no-referrer"
+                        onLoad={() => setLogoPreviewFailed(false)}
+                        onError={() => setLogoPreviewFailed(true)}
+                        className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-50"
+                      />
+                    ) : (
+                      <div className="flex-1 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-start gap-2">
+                        <ImageOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold">Não foi possível carregar esta imagem.</p>
+                          <p className="text-amber-800/90 mt-0.5">
+                            Verifique se o link é direto para a imagem ou se o arquivo no Google
+                            Drive está público para &ldquo;Qualquer pessoa com o link&rdquo;.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleLogoUrlChange('')}
+                          className="text-amber-900 underline font-semibold shrink-0 cursor-pointer"
+                        >
+                          Limpar
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-              {galleryUrls.length > 0 && (
-                <div className="flex flex-wrap gap-2 mt-2">
-                  {galleryUrls.map((url, idx) => (
-                    <div key={idx} className="relative w-12 h-12 rounded-lg overflow-hidden border">
-                      <img src={url} alt="" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                      <button
-                        type="button"
-                        onClick={() => setGalleryUrls((g) => g.filter((_, i) => i !== idx))}
-                        className="absolute inset-0 bg-black/50 opacity-0 hover:opacity-100 flex items-center justify-center text-white cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  URLs da galeria ({galleryUrls.length}/{FIELD_LIMITS.GALLERY_MAX})
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
+                    value={galleryInputUrl}
+                    onChange={(e) => setGalleryInputUrl(e.target.value)}
+                    placeholder="https://i.ibb.co/... ou Google Drive"
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddGalleryUrl}
+                    disabled={galleryUrls.length >= FIELD_LIMITS.GALLERY_MAX}
+                    className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1 shrink-0 disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Adicionar</span>
+                  </button>
                 </div>
-              )}
+
+                {galleryInputUrl.trim() && !normalizeAndValidateImageUrl(galleryInputUrl, false).valid && (
+                  <p className="mt-1.5 text-[11px] text-red-700 leading-snug">
+                    {normalizeAndValidateImageUrl(galleryInputUrl, false).error}
+                  </p>
+                )}
+
+                {galleryUrls.length > 0 && (
+                  <div className="flex flex-wrap gap-2 mt-2.5">
+                    {galleryUrls.map((url, idx) => {
+                      const failed = Boolean(failedGalleryUrls[url]);
+                      return (
+                        <div
+                          key={`${url}-${idx}`}
+                          className={`relative w-14 h-14 rounded-lg overflow-hidden border ${
+                            failed ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'
+                          }`}
+                        >
+                          {!failed ? (
+                            <img
+                              src={url}
+                              alt={`Foto da galeria ${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedGalleryUrls((prev) => ({ ...prev, [url]: true }))
+                              }
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <div
+                              title="Não foi possível carregar esta imagem. Clique para remover."
+                              className="w-full h-full flex flex-col items-center justify-center text-amber-700 p-1"
+                            >
+                              <ImageOff className="w-4 h-4" />
+                              <span className="text-[9px] font-semibold mt-0.5">Erro</span>
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setGalleryUrls((g) => g.filter((_, i) => i !== idx))}
+                            title="Remover imagem"
+                            aria-label="Remover imagem"
+                            className={`absolute top-1 right-1 w-5 h-5 rounded-md bg-black/70 text-white flex items-center justify-center cursor-pointer transition-opacity ${
+                              failed ? 'opacity-100 bg-red-600' : 'opacity-85 hover:opacity-100'
+                            }`}
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 

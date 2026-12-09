@@ -42,6 +42,7 @@ export function HomePage() {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
+  const [failedThumbs, setFailedThumbs] = useState<Record<string, boolean>>({});
 
   const activeCities = useMemo(() => cities.filter((c) => c.status === 'active'), [cities]);
   const expansionCities = useMemo(() => cities.filter((c) => c.status === 'coming_soon'), [cities]);
@@ -537,12 +538,13 @@ export function HomePage() {
                     to={`/perfil/${item.id}`}
                     className="w-full sm:w-24 h-40 sm:h-24 rounded-xl bg-slate-100 overflow-hidden shrink-0 block"
                   >
-                    {thumb ? (
+                    {thumb && !failedThumbs[thumb] ? (
                       <img
                         src={thumb}
                         alt={item.name}
                         loading="lazy"
                         referrerPolicy="no-referrer"
+                        onError={() => setFailedThumbs((prev) => ({ ...prev, [thumb]: true }))}
                         className="w-full h-full object-cover"
                       />
                     ) : (

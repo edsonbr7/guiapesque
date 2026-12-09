@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Award,
   BarChart3,
   Building2,
@@ -10,6 +11,7 @@ import {
   Edit3,
   ExternalLink,
   FolderKanban,
+  ImageOff,
   Inbox,
   Loader2,
   LogOut,
@@ -46,7 +48,6 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatCurrencyBRL,
   formatDateBR,
-  isValidImageUrl,
   normalizeAndValidateImageUrl,
   sanitizeId,
 } from '../lib/utils';
@@ -137,6 +138,19 @@ export function AdminDashboardPage() {
   const [promoDiscount, setPromoDiscount] = useState('');
   const [promoValidUntil, setPromoValidUntil] = useState('');
   const [promoImageUrl, setPromoImageUrl] = useState('');
+  const [promoPreviewFailed, setPromoPreviewFailed] = useState(false);
+  const [failedPromoListThumbs, setFailedPromoListThumbs] = useState<Record<string, boolean>>({});
+
+  const promoImageCheck = useMemo(
+    () => normalizeAndValidateImageUrl(promoImageUrl, true),
+    [promoImageUrl]
+  );
+
+  const handlePromoImageUrlChange = (raw: string) => {
+    const check = normalizeAndValidateImageUrl(raw, true);
+    setPromoImageUrl(check.valid && check.notice ? check.url : raw);
+    setPromoPreviewFailed(false);
+  };
 
   // Estados de Edição de Plano
   const [editingPlan, setEditingPlan] = useState<Plan | null>(null);
@@ -361,8 +375,15 @@ export function AdminDashboardPage() {
       instagram: req.instagram,
       openingHours: req.openingHours,
       mapsQuery: `${req.address}, ${req.cityName} - PE`.slice(0, FIELD_LIMITS.MAPS_MAX),
-      logoUrl: (req.photoUrls || []).find((u) => isValidImageUrl(u, false)) || '',
-      galleryUrls: (req.photoUrls || []).filter((u) => isValidImageUrl(u, false)).slice(0, FIELD_LIMITS.GALLERY_MAX),
+      logoUrl:
+        (req.photoUrls || [])
+          .map((u) => normalizeAndValidateImageUrl(u, false))
+          .find((r) => r.valid)?.url || '',
+      galleryUrls: (req.photoUrls || [])
+        .map((u) => normalizeAndValidateImageUrl(u, false))
+        .filter((r) => r.valid)
+        .map((r) => r.url)
+        .slice(0, FIELD_LIMITS.GALLERY_MAX),
       ownerName: req.ownerName,
       subscriptionStatus: chosenPlan === 'free' ? 'free' : 'active',
       subscriptionExpiresAt: '',
@@ -1619,10 +1640,41 @@ export function AdminDashboardPage() {
                   type="url"
                   maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
                   value={promoImageUrl}
-                  onChange={(e) => setPromoImageUrl(e.target.value)}
-                  placeholder="https://exemplo.com/banner-promocao.jpg"
+                  onChange={(e) => handlePromoImageUrlChange(e.target.value)}
+                  placeholder="https://i.ibb.co/... ou link do Google Drive"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
                 />
+                {promoImageUrl.trim() && !promoImageCheck.valid && (
+                  <div className="mt-2 p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-800 flex items-start gap-1.5 leading-relaxed">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>{promoImageCheck.error}</span>
+                  </div>
+                )}
+                {promoImageUrl.trim() && promoImageCheck.valid && promoImageCheck.notice && (
+                  <p className="mt-1.5 text-[11px] text-emerald-700 leading-snug">
+                    {promoImageCheck.notice}
+                  </p>
+                )}
+                {promoImageUrl.trim() && promoImageCheck.valid && promoImageCheck.url && (
+                  <div className="mt-2">
+                    {!promoPreviewFailed ? (
+                      <img
+                        key={promoImageCheck.url}
+                        src={promoImageCheck.url}
+                        alt="Prévia da promoção"
+                        referrerPolicy="no-referrer"
+                        onLoad={() => setPromoPreviewFailed(false)}
+                        onError={() => setPromoPreviewFailed(true)}
+                        className="w-20 h-14 rounded-lg object-cover border border-slate-200 bg-slate-50"
+                      />
+                    ) : (
+                      <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 flex items-center gap-2">
+                        <ImageOff className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span>Não foi possível carregar esta imagem. Verifique se o link está público.</span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
               <button
                 type="submit"
@@ -1639,12 +1691,31 @@ export function AdminDashboardPage() {
                   className="bg-white border border-slate-200 rounded-2xl p-4 flex items-center justify-between gap-4"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {promo.imageUrl && (
+                    {promo.imageUrl && !failedPromoListThumbs[promo.id] ? (
                       <img
                         src={promo.imageUrl}
-                        alt=""
-                        className="w-16 h-16 rounded-xl object-cover shrink-0 border border-slate-200"
+                        alt={promo.title}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedPromoListThumbs((prev) => ({ ...prev, [promo.id]: true }))
+                        }
+                        className="w-16 h-16 rounded-xl object-cover shrink-0 border border-slate-200 bg-slate-50"
                       />
+                    ) : (
+                      <div
+                        title={
+                          promo.imageUrl
+                            ? 'Imagem indisponível ou bloqueada na origem'
+                            : 'Promoção sem imagem'
+                        }
+                        className="w-16 h-16 rounded-xl shrink-0 border border-slate-200 bg-gradient-to-br from-orange-50 to-emerald-50 flex items-center justify-center"
+                      >
+                        {promo.imageUrl ? (
+                          <ImageOff className="w-5 h-5 text-amber-700" />
+                        ) : (
+                          <Tag className="w-5 h-5 text-[#EA580C]" />
+                        )}
+                      </div>
                     )}
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-[#EA580C]">

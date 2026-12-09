@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { CheckCircle2, ImagePlus, Link2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { CheckCircle2, ImageOff, ImagePlus, Link2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FIELD_LIMITS } from '../constants/defaults';
@@ -71,6 +71,8 @@ export function SubmitBusinessPage() {
   const [photoInputUrl, setPhotoInputUrl] = useState('');
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
   const [photoError, setPhotoError] = useState('');
+  const [photoNotice, setPhotoNotice] = useState('');
+  const [failedPhotos, setFailedPhotos] = useState<Record<string, boolean>>({});
 
   // Campo oculto anti-bot (honeypot)
   const [honeypotWebsite, setHoneypotWebsite] = useState('');
@@ -81,6 +83,7 @@ export function SubmitBusinessPage() {
 
   const handleAddPhotoUrl = () => {
     setPhotoError('');
+    setPhotoNotice('');
     if (photoUrls.length >= FIELD_LIMITS.SUBMISSION_PHOTOS_MAX) {
       setPhotoError(`Limite máximo de ${FIELD_LIMITS.SUBMISSION_PHOTOS_MAX} links de fotos.`);
       return;
@@ -96,6 +99,9 @@ export function SubmitBusinessPage() {
       setPhotoError('Esta URL de imagem já foi adicionada.');
       return;
     }
+
+    if (validation.notice) setPhotoNotice(validation.notice);
+    else if (validation.warning) setPhotoNotice(validation.warning);
 
     setPhotoUrls((prev) => [...prev, validation.url]);
     setPhotoInputUrl('');
@@ -552,36 +558,54 @@ export function SubmitBusinessPage() {
                 <span>Adicionar foto</span>
               </button>
             </div>
-            <p className="text-xs text-slate-500">
-              Cole links diretos de imagens (iniciando com https://). Nesta versão as fotos são
-              referenciadas por URL para manter o aplicativo leve e seguro no banco de dados.
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Cole links diretos públicos (via <strong>ImgBB</strong>, <strong>Postimages</strong>{' '}
+              ou <strong>Google Drive</strong> marcado como &ldquo;Qualquer pessoa com o
+              link&rdquo;). Links de postagens do Instagram ou notas privadas do Google Keep não
+              abrem diretamente.
             </p>
+            {photoNotice && <p className="text-xs font-medium text-emerald-700">{photoNotice}</p>}
             {photoError && <p className="text-xs font-medium text-red-700">{photoError}</p>}
           </div>
 
           {photoUrls.length > 0 && (
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-3 mt-3">
-              {photoUrls.map((url, idx) => (
-                <div
-                  key={idx}
-                  className="relative aspect-square rounded-xl overflow-hidden border border-slate-200 bg-slate-50"
-                >
-                  <img
-                    src={url}
-                    alt={`Foto enviada ${idx + 1}`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => removePhoto(idx)}
-                    aria-label="Remover foto"
-                    className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-red-600 cursor-pointer"
+              {photoUrls.map((url, idx) => {
+                const failed = Boolean(failedPhotos[url]);
+                return (
+                  <div
+                    key={`${url}-${idx}`}
+                    className={`relative aspect-square rounded-xl overflow-hidden border ${
+                      failed ? 'border-amber-300 bg-amber-50' : 'border-slate-200 bg-slate-50'
+                    }`}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    {!failed ? (
+                      <img
+                        src={url}
+                        alt={`Foto enviada ${idx + 1}`}
+                        referrerPolicy="no-referrer"
+                        onError={() => setFailedPhotos((prev) => ({ ...prev, [url]: true }))}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center text-amber-800">
+                        <ImageOff className="w-5 h-5 mb-1" />
+                        <span className="text-[10px] font-semibold leading-tight">
+                          Imagem não carregou
+                        </span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => removePhoto(idx)}
+                      aria-label="Remover foto"
+                      className="absolute top-1.5 right-1.5 w-7 h-7 rounded-lg bg-black/70 text-white flex items-center justify-center hover:bg-red-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
 

@@ -104,6 +104,8 @@ export interface ImageUrlValidationResult {
   valid: boolean;
   url: string;
   error?: string;
+  notice?: string;
+  warning?: string;
 }
 
 /**
@@ -115,19 +117,107 @@ export interface ExternalImageStorageAdapter {
   uploadAndGetUrl: (file: File, folder: 'listings' | 'promotions' | 'submissions') => Promise<string>;
 }
 
+function tryConvertKnownShareUrl(url: string): { converted: string; notice?: string } {
+  // Google Drive: /file/d/<ID>/view, /open?id=<ID>, /uc?...id=<ID>
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+
+    if (host === 'drive.google.com' || host === 'docs.google.com') {
+      const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]{10,})/);
+      const idParam = parsed.searchParams.get('id');
+      const driveId = fileMatch?.[1] || (idParam && /^[a-zA-Z0-9_-]{10,}$/.test(idParam) ? idParam : '');
+      if (driveId) {
+        return {
+          converted: `https://lh3.googleusercontent.com/d/${driveId}`,
+          notice:
+            'Link do Google Drive convertido para carregamento direto. Certifique-se de que o compartilhamento esteja como "Qualquer pessoa com o link".',
+        };
+      }
+    }
+
+    if (host === 'www.dropbox.com' || host === 'dropbox.com') {
+      parsed.searchParams.delete('dl');
+      parsed.searchParams.set('raw', '1');
+      return {
+        converted: parsed.toString(),
+        notice: 'Link do Dropbox ajustado para carregamento direto da imagem.',
+      };
+    }
+  } catch {
+    // URL inválida será tratada pela validação abaixo
+  }
+
+  return { converted: url };
+}
+
+function detectUnsupportedOrExpiringHost(url: string): { error?: string; warning?: string } {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+
+    if (host === 'keep.google.com') {
+      return {
+        error:
+          'Links do Google Keep são privados da sua conta Google e não abrem para os visitantes. Use o Google Drive ("Qualquer pessoa com o link"), ImgBB (imgbb.com) ou Postimages (postimages.org).',
+      };
+    }
+
+    if (host === 'www.instagram.com' || host === 'instagram.com' || host === 'instagr.am') {
+      return {
+        error:
+          'Links de postagem ou perfil do Instagram são páginas da web e o Instagram bloqueia a exibição direta da foto em outros sites. Salve a imagem no celular/PC e gere um link direto grátis no ImgBB (imgbb.com), Postimages ou Google Drive público.',
+      };
+    }
+
+    if (host === 'photos.google.com' || host === 'photos.app.goo.gl') {
+      return {
+        error:
+          'Links de página/álbum do Google Fotos não carregam diretamente como imagem. Envie a foto pelo Google Drive ("Qualquer pessoa com o link") ou ImgBB (imgbb.com).',
+      };
+    }
+
+    if (
+      (host === 'www.facebook.com' || host === 'facebook.com' || host === 'm.facebook.com' || host === 'fb.watch') &&
+      !path.match(/\.(jpg|jpeg|png|webp|gif|avif)$/)
+    ) {
+      return {
+        error:
+          'Links de postagens do Facebook são páginas da web e não carregam como imagem. Use ImgBB (imgbb.com), Postimages ou Google Drive público.',
+      };
+    }
+
+    if ((host === 'imgur.com' || host === 'www.imgur.com') && !path.match(/\.(jpg|jpeg|png|webp|gif)$/)) {
+      return {
+        error:
+          'Esse link é da página do Imgur, não da imagem direta. Copie o "Direct Link" terminando em .jpg/.png (ex.: https://i.imgur.com/...jpg).',
+      };
+    }
+
+    if (host.includes('cdninstagram.com') || host.includes('fbcdn.net')) {
+      return {
+        warning:
+          'Atenção: links diretos do CDN do Instagram/Facebook possuem prazo de validade e costumam expirar em poucos dias. Para não sumir depois, prefira ImgBB (imgbb.com) ou Google Drive público.',
+      };
+    }
+  } catch {
+    // URL relativa ou inválida tratada na validação regex
+  }
+
+  return {};
+}
+
 export function isValidImageUrl(rawUrl: string, allowEmpty = false): boolean {
-  const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return allowEmpty;
-  if (trimmed.length > 2000 || trimmed.length < 8) return false;
-  if (/^data:/i.test(trimmed)) return false;
-  return IMAGE_URL_REGEX.test(trimmed);
+  const result = normalizeAndValidateImageUrl(rawUrl, allowEmpty);
+  return result.valid;
 }
 
 export function normalizeAndValidateImageUrl(
   rawUrl: string,
   allowEmpty = false
 ): ImageUrlValidationResult {
-  const trimmed = (rawUrl || '').trim();
+  const trimmed = (rawUrl || '').trim().replace(/^["']|["']$/g, '');
   if (!trimmed) {
     return allowEmpty
       ? { valid: true, url: '' }
@@ -140,21 +230,39 @@ export function normalizeAndValidateImageUrl(
       error: 'Imagens em Base64 não são permitidas no banco. Utilize uma URL pública (https://...).',
     };
   }
-  if (trimmed.length > 2000) {
+
+  const { converted, notice } = tryConvertKnownShareUrl(trimmed);
+
+  if (converted.length > 2000) {
     return {
       valid: false,
-      url: trimmed,
+      url: converted,
       error: 'A URL da imagem deve ter no máximo 2.000 caracteres.',
     };
   }
-  if (!IMAGE_URL_REGEX.test(trimmed)) {
+  if (!IMAGE_URL_REGEX.test(converted)) {
     return {
       valid: false,
-      url: trimmed,
+      url: converted,
       error: 'Informe uma URL válida iniciando com https:// (sem espaços).',
     };
   }
-  return { valid: true, url: trimmed };
+
+  const hostCheck = detectUnsupportedOrExpiringHost(converted);
+  if (hostCheck.error) {
+    return {
+      valid: false,
+      url: converted,
+      error: hostCheck.error,
+    };
+  }
+
+  return {
+    valid: true,
+    url: converted,
+    notice,
+    warning: hostCheck.warning,
+  };
 }
 
 export function isMobileBrowser(): boolean {

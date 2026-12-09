@@ -28,6 +28,7 @@ export function ListingProfilePage() {
   const [fetchedListing, setFetchedListing] = useState<Listing | null>(null);
   const [loadingDirect, setLoadingDirect] = useState(false);
   const [selectedImage, setSelectedImage] = useState<string>('');
+  const [heroImageFailed, setHeroImageFailed] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const contextListing = useMemo(
@@ -63,6 +64,7 @@ export function ListingProfilePage() {
     if (listing?.id) {
       trackListingView(listing.id);
       setSelectedImage(listing.logoUrl || listing.galleryUrls?.[0] || '');
+      setHeroImageFailed(false);
     }
   }, [listing?.id]);
 
@@ -160,11 +162,14 @@ export function ListingProfilePage() {
         <div className="lg:col-span-7 space-y-6">
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="aspect-[16/10] bg-slate-100 relative">
-              {heroImage && !isFreePlan ? (
+              {heroImage && !isFreePlan && !heroImageFailed ? (
                 <img
+                  key={heroImage}
                   src={heroImage}
                   alt={listing.name}
                   referrerPolicy="no-referrer"
+                  onLoad={() => setHeroImageFailed(false)}
+                  onError={() => setHeroImageFailed(true)}
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -191,7 +196,10 @@ export function ListingProfilePage() {
                   <button
                     key={index}
                     type="button"
-                    onClick={() => setSelectedImage(imgUrl)}
+                    onClick={() => {
+                      setSelectedImage(imgUrl);
+                      setHeroImageFailed(false);
+                    }}
                     className={`w-20 h-14 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer ${
                       heroImage === imgUrl ? 'border-[#EA580C]' : 'border-transparent opacity-75'
                     }`}
