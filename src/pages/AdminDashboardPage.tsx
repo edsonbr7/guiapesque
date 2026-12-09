@@ -90,6 +90,7 @@ export function AdminDashboardPage() {
     listings,
     promotions,
     usingDemoListings,
+    usingDemoPromotions,
     hasSeededCatalog,
     seedBaseCatalog,
     seedDemoContent,
@@ -623,11 +624,19 @@ export function AdminDashboardPage() {
   };
 
   const handleDeletePromotion = async (promo: Promotion) => {
+    if (usingDemoPromotions) {
+      showToast('Este item é apenas uma prévia local e não está gravado no Firestore.', 'error');
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'promotions', promo.id));
-      showToast('Promoção removida.');
+      showToast(`Promoção "${promo.title}" removida definitivamente.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `promotions/${promo.id}`);
+      try {
+        handleFirestoreError(err, OperationType.DELETE, `promotions/${promo.id}`);
+      } catch {
+        showToast('Não foi possível remover a promoção. Verifique sua permissão administrativa.', 'error');
+      }
     }
   };
 
@@ -1720,19 +1729,28 @@ export function AdminDashboardPage() {
                     <div className="min-w-0">
                       <p className="text-xs font-bold text-[#EA580C]">
                         {promo.discountLabel} · Válido até {formatDateBR(promo.validUntil)}
+                        {promo.isDemo && (
+                          <span className="ml-2 text-[#C2410C] font-semibold">· Exemplo Fictício</span>
+                        )}
                       </p>
                       <h3 className="text-sm font-bold text-[#111C18] truncate">{promo.title}</h3>
                       <p className="text-xs text-slate-500 truncate">{promo.listingName}</p>
                     </div>
                   </div>
-                  {!promo.isDemo && (
+                  {!usingDemoPromotions ? (
                     <button
                       type="button"
                       onClick={() => handleDeletePromotion(promo)}
+                      title={`Excluir "${promo.title}"`}
+                      aria-label={`Excluir promoção ${promo.title}`}
                       className="p-2 rounded-lg border border-slate-200 text-red-600 hover:bg-red-50 shrink-0 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-400 shrink-0">
+                      Prévia local
+                    </span>
                   )}
                 </div>
               ))}
