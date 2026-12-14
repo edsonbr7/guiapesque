@@ -117,6 +117,46 @@ export interface ExternalImageStorageAdapter {
   uploadAndGetUrl: (file: File, folder: 'listings' | 'promotions' | 'submissions') => Promise<string>;
 }
 
+export function sanitizePhoneInput(raw: string): string {
+  return (raw || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/(\d)\.(?=\d)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isGoogleDriveImageUrl(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'drive.google.com' ||
+      host === 'docs.google.com' ||
+      host === 'drive.usercontent.google.com' ||
+      (host === 'lh3.googleusercontent.com' && parsed.pathname.startsWith('/d/'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function normalizeUrlSchemeAndTrim(raw: string): string {
+  const cleaned = (raw || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '')
+    .trim()
+    .replace(/^["']|["']$/g, '');
+  if (!cleaned) return '';
+  if (/^https?:\/\//i.test(cleaned)) {
+    return cleaned.replace(/^https?:\/\//i, (match) => match.toLowerCase());
+  }
+  if (!cleaned.startsWith('/') && !/^data:/i.test(cleaned) && /^[a-z0-9.-]+\.[a-z]{2,}(\/|\?|$)/i.test(cleaned)) {
+    return `https://${cleaned}`;
+  }
+  return cleaned;
+}
+
 function tryConvertKnownShareUrl(url: string): { converted: string; notice?: string } {
   // Google Drive: /file/d/<ID>/view, /open?id=<ID>, /uc?...id=<ID>
   try {
@@ -131,7 +171,7 @@ function tryConvertKnownShareUrl(url: string): { converted: string; notice?: str
         return {
           converted: `https://lh3.googleusercontent.com/d/${driveId}`,
           notice:
-            'Link do Google Drive convertido para carregamento direto. Certifique-se de que o compartilhamento esteja como "Qualquer pessoa com o link".',
+            'Link do Google Drive convertido para carregamento direto.',
         };
       }
     }
@@ -201,6 +241,13 @@ function detectUnsupportedOrExpiringHost(url: string): { error?: string; warning
           'Atenção: links diretos do CDN do Instagram/Facebook possuem prazo de validade e costumam expirar em poucos dias. Para não sumir depois, prefira ImgBB (imgbb.com) ou Google Drive público.',
       };
     }
+
+    if (isGoogleDriveImageUrl(url)) {
+      return {
+        warning:
+          'Importante (Google Drive): se o arquivo estiver como "Restrito", a foto abrirá no seu navegador logado, mas NÃO abrirá na bio do Instagram nem para visitantes. No Google Drive, abra Compartilhar → Acesso geral → "Qualquer pessoa com o link" (Leitor) — ou prefira ImgBB / Postimages.',
+      };
+    }
   } catch {
     // URL relativa ou inválida tratada na validação regex
   }
@@ -217,7 +264,7 @@ export function normalizeAndValidateImageUrl(
   rawUrl: string,
   allowEmpty = false
 ): ImageUrlValidationResult {
-  const trimmed = (rawUrl || '').trim().replace(/^["']|["']$/g, '');
+  const trimmed = normalizeUrlSchemeAndTrim(rawUrl);
   if (!trimmed) {
     return allowEmpty
       ? { valid: true, url: '' }

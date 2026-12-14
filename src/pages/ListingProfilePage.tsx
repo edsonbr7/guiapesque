@@ -4,6 +4,7 @@ import {
   Award,
   Clock,
   ExternalLink,
+  ImageOff,
   Instagram,
   MapPin,
   MessageCircle,
@@ -29,6 +30,7 @@ export function ListingProfilePage() {
   const [loadingDirect, setLoadingDirect] = useState(false);
   const [selectedImage, setSelectedImage] = useState<string>('');
   const [heroImageFailed, setHeroImageFailed] = useState(false);
+  const [failedGalleryThumbs, setFailedGalleryThumbs] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState(false);
 
   const contextListing = useMemo(
@@ -65,6 +67,7 @@ export function ListingProfilePage() {
       trackListingView(listing.id);
       setSelectedImage(listing.logoUrl || listing.galleryUrls?.[0] || '');
       setHeroImageFailed(false);
+      setFailedGalleryThumbs({});
     }
   }, [listing?.id]);
 
@@ -192,26 +195,38 @@ export function ListingProfilePage() {
 
             {!isFreePlan && allImages.length > 1 && (
               <div className="p-3 bg-slate-50 border-t border-slate-200 flex items-center gap-2.5 overflow-x-auto">
-                {allImages.map((imgUrl, index) => (
-                  <button
-                    key={index}
-                    type="button"
-                    onClick={() => {
-                      setSelectedImage(imgUrl);
-                      setHeroImageFailed(false);
-                    }}
-                    className={`w-20 h-14 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer ${
-                      heroImage === imgUrl ? 'border-[#EA580C]' : 'border-transparent opacity-75'
-                    }`}
-                  >
-                    <img
-                      src={imgUrl}
-                      alt={`${listing.name} foto ${index + 1}`}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  </button>
-                ))}
+                {allImages.map((imgUrl, index) => {
+                  const thumbFailed = Boolean(failedGalleryThumbs[imgUrl]);
+                  return (
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => {
+                        setSelectedImage(imgUrl);
+                        setHeroImageFailed(false);
+                      }}
+                      className={`w-20 h-14 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer bg-white ${
+                        heroImage === imgUrl ? 'border-[#EA580C]' : 'border-transparent opacity-75'
+                      }`}
+                    >
+                      {!thumbFailed ? (
+                        <img
+                          src={imgUrl}
+                          alt={`${listing.name} foto ${index + 1}`}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedGalleryThumbs((prev) => ({ ...prev, [imgUrl]: true }))
+                          }
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span className="w-full h-full flex items-center justify-center text-amber-700 bg-amber-50">
+                          <ImageOff className="w-4 h-4" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

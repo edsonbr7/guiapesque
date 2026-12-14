@@ -48,6 +48,8 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   formatCurrencyBRL,
   formatDateBR,
+  getTimestampMillis,
+  isGoogleDriveImageUrl,
   normalizeAndValidateImageUrl,
   sanitizeId,
 } from '../lib/utils';
@@ -102,6 +104,8 @@ export function AdminDashboardPage() {
 
   // Coleções exclusivas do painel administrativo
   const [requests, setRequests] = useState<SubmissionRequest[]>([]);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [failedRequestPhotos, setFailedRequestPhotos] = useState<Record<string, boolean>>({});
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
 
@@ -181,17 +185,26 @@ export function AdminDashboardPage() {
 
   useEffect(() => {
     if (!isAdmin) return;
+    setRequestsError(null);
 
     const unsubReqs = onSnapshot(
       collection(db, 'submissionRequests'),
       (snap) => {
-        const items = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<SubmissionRequest, 'id'>),
-        }));
+        const items = snap.docs
+          .map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<SubmissionRequest, 'id'>),
+          }))
+          .sort((a, b) => getTimestampMillis(b.createdAt) - getTimestampMillis(a.createdAt));
         setRequests(items);
+        setRequestsError(null);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'submissionRequests')
+      (err) => {
+        console.error('Erro ao carregar submissionRequests:', err);
+        setRequestsError(
+          'Não foi possível carregar a fila de solicitações do Firestore. Recarregue a página ou confirme o login administrativo.'
+        );
+      }
     );
 
     const unsubPays = onSnapshot(
@@ -203,7 +216,9 @@ export function AdminDashboardPage() {
         }));
         setPayments(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+      (err) => {
+        console.error('Erro ao carregar payments:', err);
+      }
     );
 
     const unsubAdmins = onSnapshot(
@@ -215,7 +230,9 @@ export function AdminDashboardPage() {
         }));
         setAdmins(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'admins')
+      (err) => {
+        console.error('Erro ao carregar admins:', err);
+      }
     );
 
     return () => {
@@ -404,7 +421,14 @@ export function AdminDashboardPage() {
       await batch.commit();
       showToast(`"${req.businessName}" foi aprovada e publicada no guia!`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `submissionRequests/${req.id}`);
+      try {
+        handleFirestoreError(err, OperationType.WRITE, `submissionRequests/${req.id}`);
+      } catch {
+        showToast(
+          'Não foi possível aprovar e publicar esta solicitação. Verifique os dados informados.',
+          'error'
+        );
+      }
     }
   };
 
@@ -417,7 +441,11 @@ export function AdminDashboardPage() {
       });
       showToast(`Solicitação de "${req.businessName}" recusada.`);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `submissionRequests/${req.id}`);
+      try {
+        handleFirestoreError(err, OperationType.UPDATE, `submissionRequests/${req.id}`);
+      } catch {
+        showToast('Não foi possível recusar esta solicitação no momento.', 'error');
+      }
     }
   };
 
@@ -1076,12 +1104,28 @@ export function AdminDashboardPage() {
         {/* ABA 2: SOLICITAÇÕES PENDENTES */}
         {activeTab === 'requests' && (
           <div className="space-y-4">
+            {requestsError && (
+              <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{requestsError}</span>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2">
               {[
-                { key: 'pending', label: 'Pendentes' },
-                { key: 'approved', label: 'Aprovadas' },
-                { key: 'rejected', label: 'Recusadas' },
-                { key: 'all', label: 'Todas' },
+                {
+                  key: 'pending',
+                  label: `Pendentes (${requests.filter((r) => r.status === 'pending').length})`,
+                },
+                {
+                  key: 'approved',
+                  label: `Aprovadas (${requests.filter((r) => r.status === 'approved').length})`,
+                },
+                {
+                  key: 'rejected',
+                  label: `Recusadas (${requests.filter((r) => r.status === 'rejected').length})`,
+                },
+                { key: 'all', label: `Todas (${requests.length})` },
               ].map((t) => (
                 <button
                   key={t.key}
@@ -1106,53 +1150,111 @@ export function AdminDashboardPage() {
               </div>
             ) : (
               <div className="space-y-4">
-                {filteredRequests.map((req) => (
-                  <div
-                    key={req.id}
-                    className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
-                  >
-                    <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                      <div>
-                        <div className="flex items-center gap-2 text-xs text-slate-500 mb-1">
-                          <span className="font-semibold text-[#0A3D2E]">{req.categoryName}</span>
-                          <span>·</span>
-                          <span>{req.listingType === 'professional' ? 'Profissional' : 'Empresa'}</span>
-                          <span>·</span>
-                          <span>{req.cityName}</span>
-                          <span>·</span>
-                          <span className="font-semibold text-[#EA580C]">
-                            Status: {req.status}
-                          </span>
+                {filteredRequests.map((req) => {
+                  const createdMs = getTimestampMillis(req.createdAt);
+                  const createdLabel = createdMs
+                    ? new Date(createdMs).toLocaleString('pt-BR', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })
+                    : '';
+                  const statusLabel =
+                    req.status === 'pending'
+                      ? 'Pendente'
+                      : req.status === 'approved'
+                        ? 'Aprovada'
+                        : 'Recusada';
+                  const hasDrivePhoto = (req.photoUrls || []).some((u) => isGoogleDriveImageUrl(u));
+
+                  return (
+                    <div
+                      key={req.id}
+                      className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+                    >
+                      <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-1">
+                            <span className="font-semibold text-[#0A3D2E]">{req.categoryName}</span>
+                            <span>·</span>
+                            <span>{req.listingType === 'professional' ? 'Profissional' : 'Empresa'}</span>
+                            <span>·</span>
+                            <span>{req.cityName}</span>
+                            <span>·</span>
+                            <span className="font-semibold text-[#EA580C]">
+                              Status: {statusLabel}
+                            </span>
+                            {createdLabel && (
+                              <>
+                                <span>·</span>
+                                <span className="tabular-nums">Enviado em {createdLabel}</span>
+                              </>
+                            )}
+                          </div>
+                          <h3 className="text-lg font-bold text-[#111C18] font-display">
+                            {req.businessName}
+                          </h3>
+                          <p className="text-xs text-slate-600 mt-1">
+                            Responsável: <strong>{req.ownerName}</strong> · WhatsApp:{' '}
+                            <strong>{req.whatsapp}</strong>
+                            {req.phone && req.phone !== req.whatsapp && (
+                              <>
+                                {' '}
+                                · Tel: <strong>{req.phone}</strong>
+                              </>
+                            )}{' '}
+                            · Plano solicitado: <strong>{req.desiredPlan}</strong>
+                          </p>
+                          {(req.address || req.instagram || req.openingHours) && (
+                            <div className="text-xs text-slate-500 mt-1 space-y-0.5">
+                              {req.address && <p>Endereço: {req.address}</p>}
+                              {req.instagram && <p>Instagram: {req.instagram}</p>}
+                              {req.openingHours && <p>Horários: {req.openingHours}</p>}
+                            </div>
+                          )}
+                          {req.description && (
+                            <p className="text-sm text-slate-700 mt-2">{req.description}</p>
+                          )}
+                          {hasDrivePhoto && (
+                            <p className="mt-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 inline-block">
+                              Esta solicitação usa link do Google Drive — confirme se a imagem abre
+                              em modo anônimo antes de aprovar.
+                            </p>
+                          )}
                         </div>
-                        <h3 className="text-lg font-bold text-[#111C18] font-display">
-                          {req.businessName}
-                        </h3>
-                        <p className="text-xs text-slate-600 mt-1">
-                          Responsável: <strong>{req.ownerName}</strong> · WhatsApp:{' '}
-                          <strong>{req.whatsapp}</strong> · Plano solicitado:{' '}
-                          <strong>{req.desiredPlan}</strong>
-                        </p>
-                        {req.address && (
-                          <p className="text-xs text-slate-500 mt-1">Endereço: {req.address}</p>
-                        )}
-                        {req.description && (
-                          <p className="text-sm text-slate-700 mt-2">{req.description}</p>
+
+                        {req.photoUrls && req.photoUrls.length > 0 && (
+                          <div className="flex items-center gap-2 shrink-0">
+                            {req.photoUrls.slice(0, 3).map((url, idx) => {
+                              const thumbKey = `${req.id}-${idx}`;
+                              const failed = Boolean(failedRequestPhotos[thumbKey]);
+                              return failed ? (
+                                <div
+                                  key={idx}
+                                  title="Não foi possível carregar esta imagem"
+                                  className="w-16 h-16 rounded-xl border border-amber-200 bg-amber-50 flex flex-col items-center justify-center text-amber-800 p-1"
+                                >
+                                  <ImageOff className="w-4 h-4" />
+                                  <span className="text-[9px] font-semibold mt-0.5">Erro</span>
+                                </div>
+                              ) : (
+                                <img
+                                  key={idx}
+                                  src={url}
+                                  alt={`Foto ${idx + 1} de ${req.businessName}`}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedRequestPhotos((prev) => ({
+                                      ...prev,
+                                      [thumbKey]: true,
+                                    }))
+                                  }
+                                  className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-slate-50"
+                                />
+                              );
+                            })}
+                          </div>
                         )}
                       </div>
-
-                      {req.photoUrls && req.photoUrls.length > 0 && (
-                        <div className="flex items-center gap-2 shrink-0">
-                          {req.photoUrls.slice(0, 3).map((url, idx) => (
-                            <img
-                              key={idx}
-                              src={url}
-                              alt=""
-                              className="w-16 h-16 rounded-xl object-cover border border-slate-200"
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
 
                     {req.status === 'pending' && (
                       <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
@@ -1212,8 +1314,9 @@ export function AdminDashboardPage() {
                         </div>
                       </div>
                     )}
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1646,7 +1749,8 @@ export function AdminDashboardPage() {
                   URL da imagem da promoção
                 </label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
                   value={promoImageUrl}
                   onChange={(e) => handlePromoImageUrlChange(e.target.value)}
@@ -1663,6 +1767,11 @@ export function AdminDashboardPage() {
                   <p className="mt-1.5 text-[11px] text-emerald-700 leading-snug">
                     {promoImageCheck.notice}
                   </p>
+                )}
+                {promoImageUrl.trim() && promoImageCheck.valid && promoImageCheck.warning && (
+                  <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-snug">
+                    {promoImageCheck.warning}
+                  </div>
                 )}
                 {promoImageUrl.trim() && promoImageCheck.valid && promoImageCheck.url && (
                   <div className="mt-2">

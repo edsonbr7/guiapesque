@@ -1,11 +1,26 @@
-import React, { useRef, useState } from 'react';
-import { CheckCircle2, ImageOff, ImagePlus, Link2, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ImageOff,
+  ImagePlus,
+  Link2,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FIELD_LIMITS } from '../constants/defaults';
 import { useGuia } from '../context/GuiaContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { formatCurrencyBRL, normalizeAndValidateImageUrl, sanitizeId } from '../lib/utils';
+import {
+  formatCurrencyBRL,
+  isGoogleDriveImageUrl,
+  normalizeAndValidateImageUrl,
+  sanitizeId,
+  sanitizePhoneInput,
+} from '../lib/utils';
 import { ListingType, PlanCode } from '../types';
 
 const SUBMISSION_HISTORY_KEY = 'gp_submission_timestamps';
@@ -72,18 +87,40 @@ export function SubmitBusinessPage() {
   const [photoUrls, setPhotoUrls] = useState<string[]>([]);
   const [photoError, setPhotoError] = useState('');
   const [photoNotice, setPhotoNotice] = useState('');
+  const [photoWarning, setPhotoWarning] = useState('');
   const [failedPhotos, setFailedPhotos] = useState<Record<string, boolean>>({});
 
-  // Campo oculto anti-bot (honeypot)
-  const [honeypotWebsite, setHoneypotWebsite] = useState('');
+  // Campo oculto anti-bot (honeypot sem palavras que acionem autopreenchimento)
+  const [honeypotTrap, setHoneypotTrap] = useState('');
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submittedId, setSubmittedId] = useState('');
 
+  useEffect(() => {
+    if (categories.length > 0 && !categories.some((c) => c.id === categoryId)) {
+      setCategoryId(categories[0].id);
+    }
+  }, [categories, categoryId]);
+
+  useEffect(() => {
+    if (activeAndExpansionCities.length > 0 && !activeAndExpansionCities.some((c) => c.id === cityId)) {
+      setCityId(activeAndExpansionCities[0].id);
+    }
+  }, [activeAndExpansionCities, cityId]);
+
+  const reportError = (msg: string) => {
+    setErrorMsg(msg);
+    requestAnimationFrame(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
   const handleAddPhotoUrl = () => {
     setPhotoError('');
     setPhotoNotice('');
+    setPhotoWarning('');
     if (photoUrls.length >= FIELD_LIMITS.SUBMISSION_PHOTOS_MAX) {
       setPhotoError(`Limite máximo de ${FIELD_LIMITS.SUBMISSION_PHOTOS_MAX} links de fotos.`);
       return;
@@ -101,7 +138,7 @@ export function SubmitBusinessPage() {
     }
 
     if (validation.notice) setPhotoNotice(validation.notice);
-    else if (validation.warning) setPhotoNotice(validation.warning);
+    if (validation.warning) setPhotoWarning(validation.warning);
 
     setPhotoUrls((prev) => [...prev, validation.url]);
     setPhotoInputUrl('');
@@ -117,28 +154,29 @@ export function SubmitBusinessPage() {
     setErrorMsg('');
 
     // Proteção anti-bot (honeypot + tempo mínimo de preenchimento)
-    if (honeypotWebsite.trim().length > 0 || Date.now() - formOpenedAtRef.current < 2000) {
-      setErrorMsg('Não foi possível validar o envio. Confira os campos e tente novamente.');
+    if (honeypotTrap.trim().length > 0 || Date.now() - formOpenedAtRef.current < 1500) {
+      reportError('Não foi possível validar o envio. Confira os campos e tente novamente.');
       return;
     }
 
     const rateLimitMsg = checkSubmissionRateLimit();
     if (rateLimitMsg) {
-      setErrorMsg(rateLimitMsg);
+      reportError(rateLimitMsg);
       return;
     }
 
     const cleanName = businessName.trim();
     const cleanOwner = ownerName.trim();
-    const cleanWhatsapp = whatsapp.trim();
-    const cleanPhone = (phone.trim() || cleanWhatsapp).slice(0, FIELD_LIMITS.PHONE_MAX);
+    const cleanWhatsapp = sanitizePhoneInput(whatsapp);
+    const cleanPhoneInput = sanitizePhoneInput(phone);
+    const cleanPhone = (cleanPhoneInput || cleanWhatsapp).slice(0, FIELD_LIMITS.PHONE_MAX);
 
     if (cleanName.length < FIELD_LIMITS.NAME_MIN || cleanName.length > FIELD_LIMITS.NAME_MAX) {
-      setErrorMsg('Informe o nome da empresa ou profissional (entre 2 e 120 caracteres).');
+      reportError('Informe o nome da empresa ou profissional (entre 2 e 120 caracteres).');
       return;
     }
     if (cleanOwner.length < 2 || cleanOwner.length > FIELD_LIMITS.OWNER_MAX) {
-      setErrorMsg('Informe o nome do responsável.');
+      reportError('Informe o nome do responsável.');
       return;
     }
     if (
@@ -146,20 +184,20 @@ export function SubmitBusinessPage() {
       cleanWhatsapp.replace(/\D/g, '').length < 10 ||
       !/^[0-9+()\s-]+$/.test(cleanWhatsapp)
     ) {
-      setErrorMsg('Informe um número de WhatsApp válido com DDD (ex: (87) 99999-9999).');
+      reportError('Informe um número de WhatsApp válido com DDD (ex: (87) 99999-9999).');
       return;
     }
     if (cleanPhone && !/^[0-9+()\s-]+$/.test(cleanPhone)) {
-      setErrorMsg('O telefone alternativo deve conter apenas números, espaços, parênteses ou hífen.');
+      reportError('O telefone alternativo deve conter apenas números, espaços, parênteses ou hífen.');
       return;
     }
 
     // Se o usuário digitou uma URL no campo e esqueceu de clicar em "Adicionar", inclui se for válida
-    let finalPhotoUrls = [...photoUrls];
+    const finalPhotoUrls = [...photoUrls];
     if (photoInputUrl.trim()) {
       const pendingCheck = normalizeAndValidateImageUrl(photoInputUrl, false);
       if (!pendingCheck.valid) {
-        setErrorMsg(pendingCheck.error || 'Verifique a URL da foto informada.');
+        reportError(pendingCheck.error || 'Verifique a URL da foto informada.');
         return;
       }
       if (
@@ -170,11 +208,14 @@ export function SubmitBusinessPage() {
       }
     }
 
-    const selectedCategory = categories.find((c) => c.id === categoryId);
-    const selectedCity = cities.find((c) => c.id === cityId);
+    const selectedCategory = categories.find((c) => c.id === categoryId) || categories[0];
+    const selectedCity =
+      activeAndExpansionCities.find((c) => c.id === cityId) ||
+      cities.find((c) => c.id === cityId) ||
+      activeAndExpansionCities[0];
 
     if (!selectedCategory || !selectedCity) {
-      setErrorMsg('Selecione uma categoria e cidade válidas.');
+      reportError('Selecione uma categoria e cidade válidas.');
       return;
     }
 
@@ -208,12 +249,24 @@ export function SubmitBusinessPage() {
       recordSubmissionTimestamp();
       setSubmittedId(reqId);
     } catch (error) {
+      const errorCode =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
       try {
         handleFirestoreError(error, OperationType.CREATE, `submissionRequests/${reqId}`);
       } catch {
-        setErrorMsg(
-          'Não foi possível enviar sua solicitação no momento. Verifique os dados informados e tente novamente.'
-        );
+        if (errorCode === 'unavailable') {
+          reportError('Sem conexão com o servidor no momento. Verifique sua internet e tente enviar novamente.');
+        } else if (errorCode === 'permission-denied') {
+          reportError(
+            'Algum campo não atendeu ao formato esperado (confira WhatsApp com DDD e links das fotos) e o envio foi recusado.'
+          );
+        } else {
+          reportError(
+            'Não foi possível enviar sua solicitação no momento. Verifique os dados informados e tente novamente.'
+          );
+        }
       }
     } finally {
       setSubmitting(false);
@@ -283,25 +336,32 @@ export function SubmitBusinessPage() {
       </div>
 
       <form
+        noValidate
         onSubmit={handleSubmit}
         className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-8 space-y-6"
       >
-        {/* Campo honeypot oculto para bloquear bots automatizados */}
+        {/* Campo honeypot oculto para bloquear bots automatizados sem interferir no autopreenchimento */}
         <div className="sr-only" aria-hidden="true">
-          <label htmlFor="companyWebsite">Site da empresa</label>
+          <label htmlFor="gpAuxCheck">Verificação auxiliar</label>
           <input
-            id="companyWebsite"
+            id="gpAuxCheck"
+            name="gp_aux_check"
             type="text"
             tabIndex={-1}
-            autoComplete="off"
-            value={honeypotWebsite}
-            onChange={(e) => setHoneypotWebsite(e.target.value)}
+            autoComplete="new-password"
+            value={honeypotTrap}
+            onChange={(e) => setHoneypotTrap(e.target.value)}
           />
         </div>
 
         {errorMsg && (
-          <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800">
-            {errorMsg}
+          <div
+            ref={errorBannerRef}
+            role="alert"
+            className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-red-800 flex items-start gap-2.5"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+            <span>{errorMsg}</span>
           </div>
         )}
 
@@ -537,14 +597,15 @@ export function SubmitBusinessPage() {
                 <Link2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   id="photoInputUrl"
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
                   value={photoInputUrl}
                   onChange={(e) => {
                     setPhotoInputUrl(e.target.value);
                     if (photoError) setPhotoError('');
                   }}
-                  placeholder="https://exemplo.com/foto-da-empresa.jpg"
+                  placeholder="https://i.ibb.co/... ou link público da imagem"
                   className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-sm focus:outline-none focus:border-[#0A3D2E] min-h-[44px]"
                 />
               </div>
@@ -559,12 +620,19 @@ export function SubmitBusinessPage() {
               </button>
             </div>
             <p className="text-xs text-slate-500 leading-relaxed">
-              Cole links diretos públicos (via <strong>ImgBB</strong>, <strong>Postimages</strong>{' '}
-              ou <strong>Google Drive</strong> marcado como &ldquo;Qualquer pessoa com o
-              link&rdquo;). Links de postagens do Instagram ou notas privadas do Google Keep não
-              abrem diretamente.
+              Cole links diretos públicos (recomendado: <strong>ImgBB</strong> em{' '}
+              <em>imgbb.com</em> ou <strong>Postimages</strong> em <em>postimages.org</em>; no{' '}
+              <strong>Google Drive</strong>, o arquivo precisa estar como &ldquo;Qualquer pessoa
+              com o link&rdquo; para abrir na bio do Instagram). Links de postagens do Instagram ou
+              notas privadas do Google Keep não abrem diretamente.
             </p>
             {photoNotice && <p className="text-xs font-medium text-emerald-700">{photoNotice}</p>}
+            {(photoWarning || photoUrls.some((u) => isGoogleDriveImageUrl(u))) && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                {photoWarning ||
+                  'Você adicionou um link do Google Drive: confirme no Drive que o compartilhamento está como "Qualquer pessoa com o link" (Leitor), senão a imagem não abrirá para os visitantes.'}
+              </div>
+            )}
             {photoError && <p className="text-xs font-medium text-red-700">{photoError}</p>}
           </div>
 
@@ -616,6 +684,16 @@ export function SubmitBusinessPage() {
             </div>
           )}
         </div>
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800 flex items-start gap-2"
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
 
         <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-2 text-xs text-slate-600">

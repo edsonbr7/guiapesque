@@ -4,7 +4,12 @@ import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { FIELD_LIMITS } from '../../constants/defaults';
 import { useGuia } from '../../context/GuiaContext';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
-import { normalizeAndValidateImageUrl, sanitizeId } from '../../lib/utils';
+import {
+  isGoogleDriveImageUrl,
+  normalizeAndValidateImageUrl,
+  sanitizeId,
+  sanitizePhoneInput,
+} from '../../lib/utils';
 import { Listing, ListingType, PlanCode, SubscriptionStatus } from '../../types';
 
 interface AdminListingModalProps {
@@ -145,8 +150,8 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
       services,
       address: address.trim().slice(0, FIELD_LIMITS.ADDRESS_MAX),
       neighborhood: neighborhood.trim().slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX),
-      phone: phone.trim().slice(0, FIELD_LIMITS.PHONE_MAX),
-      whatsapp: whatsapp.trim().slice(0, FIELD_LIMITS.PHONE_MAX),
+      phone: sanitizePhoneInput(phone).slice(0, FIELD_LIMITS.PHONE_MAX),
+      whatsapp: sanitizePhoneInput(whatsapp).slice(0, FIELD_LIMITS.PHONE_MAX),
       instagram: instagram.trim().slice(0, FIELD_LIMITS.INSTAGRAM_MAX),
       openingHours: openingHours.trim().slice(0, FIELD_LIMITS.HOURS_MAX),
       mapsQuery: mapsQuery.trim().slice(0, FIELD_LIMITS.MAPS_MAX),
@@ -440,7 +445,8 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
                   URL do Logotipo / Foto principal
                 </label>
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
                   value={logoUrl}
                   onChange={(e) => handleLogoUrlChange(e.target.value)}
@@ -462,9 +468,9 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
                 )}
 
                 {logoUrl.trim() && logoValidation.valid && logoValidation.warning && (
-                  <p className="mt-1.5 text-[11px] text-amber-700 leading-snug">
+                  <div className="mt-1.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900 leading-snug">
                     {logoValidation.warning}
-                  </p>
+                  </div>
                 )}
 
                 {logoUrl.trim() && logoValidation.valid && logoValidation.url && (
@@ -508,7 +514,8 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
                 </label>
                 <div className="flex items-center gap-2">
                   <input
-                    type="url"
+                    type="text"
+                    inputMode="url"
                     maxLength={FIELD_LIMITS.IMAGE_URL_MAX}
                     value={galleryInputUrl}
                     onChange={(e) => setGalleryInputUrl(e.target.value)}
@@ -529,6 +536,13 @@ export function AdminListingModal({ listing, onClose, onSaved }: AdminListingMod
                 {galleryInputUrl.trim() && !normalizeAndValidateImageUrl(galleryInputUrl, false).valid && (
                   <p className="mt-1.5 text-[11px] text-red-700 leading-snug">
                     {normalizeAndValidateImageUrl(galleryInputUrl, false).error}
+                  </p>
+                )}
+
+                {galleryUrls.some((u) => isGoogleDriveImageUrl(u)) && (
+                  <p className="mt-1.5 text-[11px] text-amber-800 leading-snug">
+                    Links do Google Drive precisam estar como &ldquo;Qualquer pessoa com o
+                    link&rdquo; para abrir na bio do Instagram.
                   </p>
                 )}
 
